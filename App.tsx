@@ -1,49 +1,43 @@
+
 import React, { useState, useEffect, createContext, useContext, useRef, useMemo } from 'react';
-import { HashRouter, Routes, Route, Link, useLocation, useNavigate, Navigate, NavLink, Outlet } from 'react-router-dom';
+import { HashRouter, Routes, Route, Link, useNavigate, Navigate, NavLink, Outlet } from 'react-router-dom';
 import { 
-  Home, Users, Heart, Calendar, Info, ShieldCheck, 
-  LogIn, LayoutDashboard, FileText, Settings, LogOut, 
-  CheckCircle, MapPin, Phone, Download, Printer, 
-  TrendingUp, BarChart3, Mail, Lock, Briefcase, Award, 
-  Moon, Sun, Search, ChevronRight, Menu as MenuIcon, X, Globe,
-  Shield, BookOpen, HeartHandshake, Zap, Eye, EyeOff, Plus, Trash2,
-  Users2, Camera, Target, Star, Upload, Edit3, Save, AlertCircle,
-  ImageIcon, PenTool, Flag, Banknote, Facebook, Youtube, MessageCircle,
-  GraduationCap, HandHelping, Trophy, HandHeart, History, Share2,
-  FileDown, Loader2, Eraser, Quote, Sparkles, Building2, HeartPulse,
-  Scale, Filter, SlidersHorizontal, Receipt, ArrowRight, Activity,
-  PieChart, LineChart, FileSignature, Stamp, Layers, Image as ImageIconLucide,
-  Instagram, Linkedin, Twitter, Globe2, Copy, ExternalLink, Wallet, ArrowDownRight, ArrowUpRight,
-  MessageSquare, Type, Database, RefreshCw, User as UserIcon
+  Home, Users, Heart, Calendar, ShieldCheck, 
+  LogIn, Settings, LogOut, CheckCircle, MapPin, Phone, 
+  BarChart3, Moon, Sun, Globe, ImageIcon, 
+  Clock, TrendingUp, Loader2, XCircle, Send, CreditCard,
+  ExternalLink, Mail, ArrowRight, Share2, Filter, Activity,
+  Trash2, Edit, Plus, FileText, Printer, Check, X, UserCheck, Flag, Upload, Save, Languages
 } from 'lucide-react';
 
-// Firebase Live Bindings
-import { collection, doc, getDocs, setDoc, onSnapshot } from 'firebase/firestore';
+// Firebase
+import { collection, doc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp, query, orderBy, limit, getDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { DB_LIVE } from './db';
 
-import { Language, AppSettings, Leader, AzadiEvent, Donation, Expenditure, User as AuthUser } from './types';
-import { INITIAL_SETTINGS, MOCK_LEADERS, MOCK_EVENTS, MOCK_EXPENDITURES, MOCK_DONATIONS } from './constants';
+import { Language, AppSettings, User as AuthUser, Leader, AzadiEvent, Donation } from './types';
+import { INITIAL_SETTINGS, MOCK_LEADERS, MOCK_EVENTS } from './constants';
 
-// --- Context & State Management ---
+// --- Context ---
 interface AppContextType {
   lang: Language; setLang: (l: Language) => void;
   theme: 'light' | 'dark'; toggleTheme: () => void;
   currentUser: AuthUser | null; setCurrentUser: (u: AuthUser | null) => void;
-  donations: Donation[]; setDonations: (d: Donation[]) => void;
-  leaders: Leader[]; setLeaders: (l: Leader[]) => void;
-  events: AzadiEvent[]; setEvents: (e: AzadiEvent[]) => void;
-  settings: AppSettings; setSettings: (s: AppSettings) => void;
-  expenditures: Expenditure[]; setExpenditures: (e: Expenditure[]) => void;
+  settings: AppSettings;
+  leaders: Leader[];
+  events: AzadiEvent[];
+  allDonations: Donation[];
+  recentDonations: Donation[];
   logout: () => void;
-  forceSync: () => Promise<boolean>;
+  updateSettings: (newSettings: Partial<AppSettings>) => Promise<void>;
   isDataLoaded: boolean;
+  notify: (type: 'success' | 'error', msg: string) => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 const useApp = () => {
   const c = useContext(AppContext);
-  if (!c) throw new Error("useApp error");
+  if (!c) throw new Error("useApp must be used within AppProvider");
   return c;
 };
 
@@ -52,659 +46,300 @@ const AppProvider = ({ children }: { children?: React.ReactNode }) => {
   const [lang, setLang] = useState<Language>(localStorage.getItem('az_lang') as Language || 'bn');
   const [theme, setTheme] = useState<'light' | 'dark'>(localStorage.getItem('az_theme') as any || 'light');
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(JSON.parse(localStorage.getItem('az_user') || 'null'));
-  
-  // Local cache initialization
-  const [donations, setDonations] = useState<Donation[]>(JSON.parse(localStorage.getItem('az_donations') || JSON.stringify(MOCK_DONATIONS)));
-  const [leaders, setLeaders] = useState<Leader[]>(JSON.parse(localStorage.getItem('az_leaders') || JSON.stringify(MOCK_LEADERS)));
-  const [events, setEvents] = useState<AzadiEvent[]>(JSON.parse(localStorage.getItem('az_events') || JSON.stringify(MOCK_EVENTS)));
-  const [expenditures, setExpenditures] = useState<Expenditure[]>(JSON.parse(localStorage.getItem('az_expenditures') || JSON.stringify(MOCK_EXPENDITURES)));
-  const [settings, setSettings] = useState<AppSettings>(JSON.parse(localStorage.getItem('az_settings') || JSON.stringify(INITIAL_SETTINGS)));
-
-  // Critical hydration logic: prevent mock defaults from overwriting Firestore
   const [isDataLoaded, setIsDataLoaded] = useState(false);
-  const isHydrating = useRef(true);
+  const [notification, setNotification] = useState<{type: 'success' | 'error', msg: string} | null>(null);
+  
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const saved = localStorage.getItem('az_cache_settings');
+    return saved ? JSON.parse(saved) : INITIAL_SETTINGS;
+  });
+  
+  const [leaders, setLeaders] = useState<Leader[]>([]);
+  const [events, setEvents] = useState<AzadiEvent[]>([]);
+  const [allDonations, setAllDonations] = useState<Donation[]>([]);
 
-  // Persistence logic for session
-  useEffect(() => { 
-    if (currentUser) {
-      localStorage.setItem('az_user', JSON.stringify(currentUser)); 
-    } else {
-      localStorage.removeItem('az_user');
-    }
-  }, [currentUser]);
+  const notify = (type: 'success' | 'error', msg: string) => {
+    setNotification({ type, msg });
+    setTimeout(() => setNotification(null), 4000);
+  };
 
-  // DB Sync - FETCH (Single Source of Truth Hydration)
   useEffect(() => {
-    if (!DB_LIVE || !db) {
-      setIsDataLoaded(true);
-      isHydrating.current = false;
-      return;
-    }
-
-    const syncFromCloud = async () => {
+    if (!DB_LIVE || !db) { setIsDataLoaded(true); return; }
+    
+    // Check and Initialize Settings in Firestore if empty
+    const initSettings = async () => {
       try {
-        const [settSnap, leadSnap, evntSnap, donSnap, expSnap] = await Promise.all([
-          getDocs(collection(db, 'config')),
-          getDocs(collection(db, 'leaders')),
-          getDocs(collection(db, 'events')),
-          getDocs(collection(db, 'donations')),
-          getDocs(collection(db, 'expenditures'))
-        ]);
-
-        // Prioritize Cloud Settings to ensure Logo/Flag persistence
-        if (!settSnap.empty) {
-          const cloudSettings = settSnap.docs.find(d => d.id === 'settings')?.data();
-          if (cloudSettings) {
-            setSettings(cloudSettings as AppSettings);
-          }
+        const docRef = doc(db, 'config', 'settings');
+        const docSnap = await getDoc(docRef);
+        if (!docSnap.exists()) {
+          await setDoc(docRef, INITIAL_SETTINGS);
         }
-        
-        if (!leadSnap.empty) setLeaders(leadSnap.docs.map(d => d.data() as Leader));
-        if (!evntSnap.empty) setEvents(evntSnap.docs.map(d => d.data() as AzadiEvent));
-        if (!donSnap.empty) setDonations(donSnap.docs.map(d => d.data() as Donation));
-        if (!expSnap.empty) setExpenditures(expSnap.docs.map(d => d.data() as Expenditure));
-        
-        // Mark hydration complete AFTER state updates are queued
-        setIsDataLoaded(true);
-        isHydrating.current = false;
-        console.log("Azadi Cloud Hydration Complete.");
       } catch (err) {
-        console.warn("Firestore access failed. Using local storage/defaults.", err);
-        setIsDataLoaded(true);
-        isHydrating.current = false;
+        console.debug("Settings initialization skipped (likely offline):", err);
       }
     };
+    initSettings();
 
-    syncFromCloud();
+    const unsubSettings = onSnapshot(doc(db, 'config', 'settings'), (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data() as AppSettings;
+        setSettings(prev => {
+          const updated = { ...prev, ...data };
+          localStorage.setItem('az_cache_settings', JSON.stringify(updated));
+          return updated;
+        });
+      }
+      setIsDataLoaded(true);
+    }, (error) => {
+      console.warn("Settings snapshot error:", error);
+      setIsDataLoaded(true); 
+    });
+
+    const unsubLeaders = onSnapshot(query(collection(db, 'leaders'), orderBy('order')), (snap) => {
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as Leader));
+      setLeaders(list.length > 0 ? list : MOCK_LEADERS);
+    }, (error) => {
+      console.warn("Leaders snapshot error:", error);
+      if (leaders.length === 0) setLeaders(MOCK_LEADERS);
+    });
+
+    const unsubEvents = onSnapshot(query(collection(db, 'events'), orderBy('date', 'desc')), (snap) => {
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as AzadiEvent));
+      setEvents(list.length > 0 ? list : MOCK_EVENTS);
+    }, (error) => {
+      console.warn("Events snapshot error:", error);
+      if (events.length === 0) setEvents(MOCK_EVENTS);
+    });
+
+    const unsubDonations = onSnapshot(query(collection(db, 'donations'), orderBy('createdAt', 'desc')), (snap) => {
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as Donation));
+      setAllDonations(list);
+    }, (error) => {
+      console.warn("Donations snapshot error:", error);
+    });
+
+    return () => { unsubSettings(); unsubLeaders(); unsubEvents(); unsubDonations(); };
   }, []);
 
-  // DB Sync - AUTO-PUSH (Background Protection)
-  useEffect(() => {
-    // PREVENT DESTRUCTIVE OVERWRITE: 
-    if (!DB_LIVE || !db || !isDataLoaded || isHydrating.current) return;
-    
-    const syncToCloud = async () => {
-      try {
-        await setDoc(doc(db, 'config', 'settings'), settings);
-        
-        localStorage.setItem('az_settings', JSON.stringify(settings));
-        localStorage.setItem('az_donations', JSON.stringify(donations));
-        localStorage.setItem('az_leaders', JSON.stringify(leaders));
-        localStorage.setItem('az_events', JSON.stringify(events));
-        localStorage.setItem('az_expenditures', JSON.stringify(expenditures));
-        localStorage.setItem('az_lang', lang);
+  const updateSettings = async (updates: Partial<AppSettings>) => {
+    // 1. Optimistic UI update locally
+    const newSettings = { ...settings, ...updates };
+    setSettings(newSettings);
+    localStorage.setItem('az_cache_settings', JSON.stringify(newSettings));
 
-        await Promise.all([
-          ...donations.slice(0, 50).map(d => setDoc(doc(db, 'donations', d.id), d)),
-          ...leaders.map(l => setDoc(doc(db, 'leaders', l.id), l)),
-          ...events.map(e => setDoc(doc(db, 'events', e.id), e)),
-          ...expenditures.map(ex => setDoc(doc(db, 'expenditures', ex.id), ex))
-        ]);
-      } catch (err) {
-        console.error("Cloud background sync failed:", err);
+    // 2. Persistent update to Firestore
+    if (DB_LIVE && db) {
+      try { 
+        await setDoc(doc(db, 'config', 'settings'), updates, { merge: true }); 
+        notify('success', 'তথ্য স্থায়ীভাবে ডেটাবেসে সংরক্ষিত হয়েছে।'); 
       }
-    };
-
-    const timer = setTimeout(syncToCloud, 4000); 
-    return () => clearTimeout(timer);
-  }, [settings, donations, leaders, events, expenditures, lang, isDataLoaded]);
-
-  // FORCE SYNC: The "Final Authority" save for branding changes
-  const forceSync = async () => {
-    if (!DB_LIVE || !db) return false;
-    try {
-      await setDoc(doc(db, 'config', 'settings'), settings);
-      localStorage.setItem('az_settings', JSON.stringify(settings));
-      return true;
-    } catch (err) {
-      console.error("Critical: Manual database sync failed.", err);
-      throw err;
+      catch (e) { 
+        console.error("Firestore Update Error:", e);
+        notify('error', 'সার্ভার ত্রুটি। ডেটাবেসে সেভ করা যায়নি।'); 
+      }
+    } else {
+      notify('success', 'অফলাইন মুডে লোকাল স্টোরেজে সেভ করা হয়েছে।');
     }
   };
 
-  useEffect(() => { 
-    localStorage.setItem('az_theme', theme); 
-    document.body.className = theme;
-  }, [theme]);
+  const logout = () => { setCurrentUser(null); localStorage.removeItem('az_user'); window.location.hash = '#/login'; };
+  useEffect(() => { localStorage.setItem('az_lang', lang); }, [lang]);
+  useEffect(() => { localStorage.setItem('az_theme', theme); document.body.className = theme; }, [theme]);
 
-  // STABLE LOGOUT SYSTEM
-  const logout = () => {
-    if (window.confirm(UI_STRINGS[lang].admin.logoutPrompt)) {
-      localStorage.removeItem('az_user');
-      localStorage.removeItem('az_lang');
-      sessionStorage.clear();
-      setCurrentUser(null);
-      window.location.href = window.location.origin + window.location.pathname + '#/login';
-      window.location.reload();
-    }
-  };
+  const recentDonations = useMemo(() => allDonations.filter(d => d.status === 'approved').slice(0, 5), [allDonations]);
 
   return (
     <AppContext.Provider value={{
-      lang, setLang, theme, toggleTheme: () => setTheme(prev => prev === 'light' ? 'dark' : 'light'),
-      currentUser, setCurrentUser, donations, setDonations, leaders, setLeaders,
-      events, setEvents, settings, setSettings, expenditures, setExpenditures,
-      logout, forceSync, isDataLoaded
+      lang, setLang, theme, toggleTheme: () => setTheme(t => t === 'light' ? 'dark' : 'light'),
+      currentUser, setCurrentUser, settings, leaders, events, recentDonations, allDonations,
+      logout, updateSettings, isDataLoaded, notify
     }}>
-      {(!isDataLoaded && DB_LIVE) ? (
-        <div className="min-h-screen flex flex-col items-center justify-center bg-white dark:bg-slate-950 p-8 space-y-6">
-          <div className="w-20 h-20 border-8 border-[#064e3b] border-t-transparent rounded-full animate-spin"></div>
-          <div className="text-center space-y-3">
-            <h2 className="bn-font font-black text-2xl text-[#064e3b] dark:text-emerald-500">আজাদী ডাটাবেস লোড হচ্ছে...</h2>
-            <p className="text-[10px] font-black uppercase tracking-[0.3em] opacity-40">Synchronizing Global Branding Assets</p>
-          </div>
+      {children}
+      {notification && (
+        <div className={`fixed top-24 right-6 z-[2000] px-6 py-4 rounded-2xl shadow-2xl flex items-center gap-3 border animate-in slide-in-from-right ${notification.type === 'success' ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-rose-600 text-white border-rose-400'}`}>
+          {notification.type === 'success' ? <CheckCircle size={18}/> : <XCircle size={18}/>}
+          <span className="text-[10px] font-black uppercase tracking-widest leading-none">{notification.msg}</span>
         </div>
-      ) : children}
+      )}
     </AppContext.Provider>
   );
 };
 
-// --- Shared Components ---
-
-const ImageUpload = ({ onUpload, label, className = "" }: { onUpload: (base64: string) => void, label: string, className?: string }) => {
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 2 * 1024 * 1024) {
-        alert("ইমেজ ফাইল ২ মেগাবাইটের বেশি হতে পারবে না।");
-        return;
-      }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        onUpload(reader.result as string);
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
+// --- Atomic UI Components ---
+const MasterLogo = ({ size = 'md', border = true, url, className = '' }: { size?: 'sm' | 'md' | 'lg' | 'xl', border?: boolean, url?: string, className?: string }) => {
+  const { settings } = useApp();
+  const sizes = { sm: 'w-10 h-10', md: 'w-16 h-16', lg: 'w-24 h-24', xl: 'w-32 h-32' };
+  const logoSource = url || settings.logoUrl;
   return (
-    <div className={`flex flex-col gap-2 ${className}`}>
-      <input
-        type="file"
-        ref={fileInputRef}
-        onChange={handleFileChange}
-        className="hidden"
-        accept="image/*"
-      />
-      <button
-        type="button"
-        onClick={() => fileInputRef.current?.click()}
-        className="flex items-center justify-center gap-2 px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border border-dashed border-slate-300 dark:border-slate-600 shadow-sm"
-      >
-        <ImageIcon size={14} />
-        {label}
-      </button>
+    <div className={`${sizes[size]} relative shrink-0 transition-all duration-500 ${className}`}>
+      <div className={`w-full h-full rounded-full flex items-center justify-center bg-white shadow-xl overflow-hidden ${border ? 'border-[3px] border-amber-500 ring-4 ring-amber-500/10' : ''}`}>
+        <img src={logoSource} loading="lazy" className="w-full h-full object-cover block" alt="Logo" onError={(e) => { (e.target as HTMLImageElement).src = 'https://via.placeholder.com/200?text=Logo'; }} />
+      </div>
     </div>
   );
 };
 
-// --- UI Strings ---
-const UI_STRINGS = {
-  bn: {
-    nav: { home: "মূল পাতা", leaders: "নেতৃবৃন্দ", events: "ইভেন্ট", about: "আমাদের সম্পর্কে", donate: "অনুদান", impact: "প্রভাব" },
-    footer: {
-      about: "আজাদী সমাজ কল্যাণ সংঘ একটি সম্পূর্ণ অরাজনৈতিক ও সেবামূলক সংগঠন যারা তিন দশকেরও বেশি সময় ধরে সমাজের অবহেলিত মানুষের মৌলিক চাহিদা পূরণে কাজ করে যাচ্ছে।",
-      quickLinks: "দ্রুত লিংক",
-      contact: "যোগাযোগ করুন",
-      address: "মিরবক্সটুলা, সিলেট, বাংলাদেশ"
-    },
-    admin: {
-      sidebar: { donations: "হিসাবরক্ষণ", events: "ইভেন্ট", leadership: "নেতৃত্ব", letterhead: "প্যাড", settings: "সেটিিংস", logout: "লগআউট" },
-      titles: { financialControl: "আর্থিক নিয়ন্ত্রণ কেন্দ্র", leadershipLab: "নেতৃত্ব ল্যাব", eventManager: "ইভেন্ট ম্যানেজার", letterHead: "লেটার হেড ব্যবস্থাপনা", globalSettings: "গ্লোবাল সেটিিংস" },
-      accounting: { requests: "অনলাইন অনুরোধ", manual: "ম্যানুয়াল আয়", expense: "ব্যয়সমূহ", ledger: "সম্পূর্ণ লেজার", publicIncome: "পাবলিক আয়", publicExpense: "পাবলিক ব্যয়" },
-      logoutPrompt: "আপনি কি নিশ্চিত যে আপনি লগআউট করতে চান?"
-    }
-  },
-  en: {
-    nav: { home: "Home", leaders: "Leadership", events: "Events", about: "About Us", donate: "Donate", impact: "Impact" },
-    footer: {
-      about: "Azadi Social Welfare Organization is a non-political and voluntary organization dedicated to serving the underprivileged communities for over three decades.",
-      quickLinks: "Quick Links",
-      contact: "Contact Information",
-      address: "Mirboxtula, Sylhet, Bangladesh"
-    },
-    admin: {
-      sidebar: { donations: "Accounting", events: "Events", leadership: "Leadership", letterhead: "Letter Head", settings: "Settings", logout: "Logout" },
-      titles: { financialControl: "Financial Control Panel", leadershipLab: "Leadership Lab", eventManager: "Event Manager", letterHead: "Letter Head Management", globalSettings: "Global Settings" },
-      accounting: { requests: "Online Requests", manual: "Manual Income", expense: "Expenses", ledger: "Full Ledger", publicIncome: "Public Income", publicExpense: "Public Expense" },
-      logoutPrompt: "Are you sure you want to logout?"
-    }
-  }
-};
-
-// ==========================================
-// PREMIUM UI COMPONENTS
-// ==========================================
-
-const SectionTitle = ({ title, sub, center = true }: { title: string, sub?: string, center?: boolean }) => (
-  <div className={`mb-10 md:mb-16 space-y-4 reveal-element ${center ? 'text-center' : 'text-left'}`}>
-    <h2 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-black bn-font text-[#064e3b] dark:text-emerald-500 tracking-tight leading-tight px-4">{title}</h2>
-    {sub && <p className="text-sm md:text-xl text-slate-500 dark:text-slate-400 max-w-2xl mx-auto bn-font font-medium px-6 leading-relaxed">{sub}</p>}
-    <div className={`h-1.5 md:h-2 w-16 md:w-24 bg-[#b8860b] rounded-full ${center ? 'mx-auto' : ''}`}></div>
+const SectionHeader = ({ title, sub }: any) => (
+  <div className="mb-16 text-center space-y-4 reveal-element">
+     <h2 className="text-3xl md:text-5xl font-black bn-font text-[#064e3b] dark:text-emerald-400 leading-tight">{title}</h2>
+     {sub && <p className="text-slate-500 dark:text-slate-400 max-w-2xl mx-auto bn-font text-lg leading-relaxed">{sub}</p>}
+     <div className="h-1.5 w-24 bg-amber-500 rounded-full mx-auto shadow-sm"></div>
   </div>
 );
 
-const PremiumBtn = ({ children, to, onClick, variant = 'primary', className = '', type = 'button', disabled = false }: any) => {
-  const base = "px-6 py-4 md:px-10 md:py-5 rounded-[1.25rem] md:rounded-[2rem] font-black text-[10px] md:text-xs uppercase tracking-widest transition-all active:scale-95 flex items-center justify-center gap-3 shadow-xl hover:-translate-y-0.5 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed";
-  const styles: any = {
-    primary: "bg-[#064e3b] text-white hover:bg-emerald-900 shadow-emerald-900/20",
-    secondary: "bg-white text-[#064e3b] hover:bg-slate-50 shadow-slate-900/10",
-    outline: "border-2 border-[#064e3b] text-[#064e3b] dark:border-emerald-500 dark:text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-900/20",
-    amber: "bg-amber-500 text-white hover:bg-amber-600 shadow-amber-900/20",
-    success: "bg-emerald-500 text-white hover:bg-emerald-600 shadow-amber-900/20",
-    danger: "bg-rose-500 text-white hover:bg-rose-600 shadow-rose-900/20"
+const PremiumBtn = ({ children, to, onClick, variant = 'primary', className = '', icon: Icon, disabled = false, type = "button" }: any) => {
+  const base = "px-8 py-4 rounded-2xl font-black text-[10px] uppercase tracking-[0.2em] transition-all active:scale-95 flex items-center justify-center gap-3 shadow-xl hover:-translate-y-1 disabled:opacity-50 disabled:cursor-not-allowed";
+  const variants: any = {
+    primary: "bg-[#064e3b] text-white hover:bg-emerald-800",
+    secondary: "bg-white text-[#064e3b] border-2 border-[#064e3b] hover:bg-emerald-50 dark:bg-slate-900 dark:text-white dark:border-slate-800",
+    amber: "bg-amber-500 text-white hover:bg-amber-600",
+    danger: "bg-rose-500 text-white hover:bg-rose-600",
+    success: "bg-emerald-500 text-white hover:bg-emerald-600",
   };
-  
-  if (to) return <Link to={to} className={`${base} ${styles[variant]} ${className}`}>{children}</Link>;
-  return <button disabled={disabled} type={type} onClick={onClick} className={`${base} ${styles[variant]} ${className}`}>{children}</button>;
+  const content = <>{Icon && <Icon size={16}/>} {children}</>;
+  if (to) return <Link to={to} className={`${base} ${variants[variant]} ${className}`}>{content}</Link>;
+  return <button type={type} onClick={onClick} disabled={disabled} className={`${base} ${variants[variant]} ${className}`}>{content}</button>;
 };
 
-// ==========================================
-// CORE LAYOUTS
-// ==========================================
-
-const AdminNavbar = () => {
-  const { lang, settings, currentUser, logout, theme, toggleTheme } = useApp();
+const ImageUploaderWidget = ({ label, current, onUpload, className = "" }: any) => {
+  const ref = useRef<HTMLInputElement>(null);
+  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onload = () => onUpload(reader.result as string);
+      reader.readAsDataURL(file);
+    }
+  };
   return (
-    <header className="h-20 bg-[#064e3b] text-white flex items-center justify-between px-6 md:px-10 shadow-2xl z-[100] no-print relative">
-      <div className="flex items-center gap-4">
-        <Link to="/" className="flex items-center gap-3 hover:opacity-80 transition-all">
-          <div className="w-10 h-10 bg-white rounded-full flex items-center justify-center p-1.5 shadow-lg overflow-hidden">
-            <img src={settings.logoUrl} className="w-full h-full object-contain" alt="Logo" />
-          </div>
+    <div className={`space-y-3 ${className}`}>
+      <label className="text-[10px] font-black uppercase opacity-40 ml-2">{label}</label>
+      <div onClick={() => ref.current?.click()} className="relative aspect-video rounded-3xl overflow-hidden border-2 border-dashed border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 group cursor-pointer hover:border-amber-500 transition-all">
+         {current ? <img src={current} className="w-full h-full object-cover" alt="Preview" /> : <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 gap-2"><Upload size={24}/><span className="text-[10px] font-black uppercase">Choose Image</span></div>}
+         <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-all">
+            <div className="px-5 py-2.5 bg-amber-500 text-white rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2"><Upload size={14}/> Change Image</div>
+         </div>
+      </div>
+      <input type="file" ref={ref} hidden onChange={handleFile} accept="image/*" />
+    </div>
+  );
+};
+
+// --- Layout ---
+const Navbar = () => {
+  const { settings, lang, setLang, theme, toggleTheme } = useApp();
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const handle = () => setScrolled(window.scrollY > 50);
+    window.addEventListener('scroll', handle);
+    return () => window.removeEventListener('scroll', handle);
+  }, []);
+  return (
+    <nav className={`fixed top-0 left-0 right-0 z-[1000] transition-all duration-500 ${scrolled ? 'h-20 glass-header shadow-2xl' : 'h-28 bg-[#064e3b]'} no-print`}>
+      <div className="max-w-7xl mx-auto px-6 h-full flex items-center justify-between">
+        <Link to="/" className="flex items-center gap-4 group">
+          <MasterLogo size="md" />
           <div className="flex flex-col">
-            <h1 className="text-sm md:text-lg font-black bn-font uppercase leading-tight">{lang === 'bn' ? settings.nameBn : settings.nameEn}</h1>
-            <span className="text-[8px] md:text-[10px] font-black uppercase tracking-[0.2em] text-emerald-300">Admin Dashboard</span>
+             <h1 className={`text-lg md:text-xl font-black bn-font leading-tight ${scrolled ? 'text-[#064e3b] dark:text-emerald-400' : 'text-white'}`}>{lang === 'bn' ? settings.nameBn : settings.nameEn}</h1>
+             <p className={`text-[9px] font-bold uppercase tracking-widest opacity-80 ${scrolled ? 'text-slate-500 dark:text-slate-400' : 'text-white'}`}>{lang === 'bn' ? settings.sloganBn : settings.sloganEn}</p>
           </div>
         </Link>
-      </div>
-
-      <div className="flex items-center gap-4 md:gap-6">
-        <div className="hidden md:flex items-center gap-3 bg-white/10 px-4 py-2 rounded-xl border border-white/10">
-          <div className="w-8 h-8 rounded-full bg-emerald-500 flex items-center justify-center text-white">
-            <UserIcon size={16} />
-          </div>
-          <div className="flex flex-col text-left">
-            <span className="text-[10px] font-black uppercase leading-none">{currentUser?.name}</span>
-            <span className="text-[8px] opacity-60 uppercase tracking-widest">{currentUser?.role}</span>
-          </div>
+        <div className="hidden lg:flex items-center gap-8 text-[11px] font-black uppercase tracking-widest">
+           <NavLink to="/" className={({isActive}) => isActive ? 'text-amber-500' : scrolled ? 'text-slate-600 dark:text-slate-300' : 'text-white'}>Home</NavLink>
+           <NavLink to="/leaders" className={({isActive}) => isActive ? 'text-amber-500' : scrolled ? 'text-slate-600 dark:text-slate-300' : 'text-white'}>Leaders</NavLink>
+           <NavLink to="/events" className={({isActive}) => isActive ? 'text-amber-500' : scrolled ? 'text-slate-600 dark:text-slate-300' : 'text-white'}>Events</NavLink>
+           <NavLink to="/donate" className="px-5 py-2.5 bg-amber-500 text-white rounded-xl shadow-lg hover:bg-amber-600 transition-all">Donate</NavLink>
         </div>
-
-        <div className="flex items-center gap-2">
-           <button onClick={toggleTheme} className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center hover:bg-white/20 transition-all">
-             {theme === 'light' ? <Moon size={18}/> : <Sun size={18}/>}
-           </button>
-           <Link to="/" className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center hover:bg-white/20 transition-all group relative">
-             <Globe size={18}/>
-             <span className="absolute -bottom-10 left-1/2 -translate-x-1/2 px-3 py-1 bg-slate-800 text-white text-[8px] rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity">Back to Site</span>
-           </Link>
-           <button onClick={logout} className="w-10 h-10 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center hover:bg-rose-500/30 transition-all border border-rose-500/30">
-             <LogOut size={18}/>
-           </button>
+        <div className="flex items-center gap-3">
+           <button onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')} className={`w-10 h-10 rounded-xl text-[10px] font-black border transition-all ${scrolled ? 'bg-slate-100 dark:bg-slate-800 border-slate-200' : 'bg-white/10 text-white border-white/20'}`}>{lang === 'bn' ? 'EN' : 'বাং'}</button>
+           <button onClick={toggleTheme} className={`w-10 h-10 rounded-xl border transition-all ${scrolled ? 'bg-slate-100 dark:bg-slate-800 border-slate-200' : 'bg-white/10 text-white border-white/20'}`}>{theme === 'light' ? <Moon size={18}/> : <Sun size={18}/>}</button>
+           <Link to="/login" className={`w-10 h-10 rounded-xl flex items-center justify-center ${scrolled ? 'bg-[#064e3b] text-white shadow-lg' : 'bg-white text-[#064e3b]'}`}><LogIn size={18}/></Link>
         </div>
       </div>
-    </header>
-  );
-};
-
-const AdminFooter = () => {
-  const { lang, settings } = useApp();
-  const currentYear = new Date().getFullYear();
-  return (
-    <footer className="py-8 px-10 bg-slate-100 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex flex-col md:flex-row items-center justify-between gap-4 no-print text-slate-500 dark:text-slate-400">
-      <div className="flex items-center gap-4">
-        <div className="w-8 h-8 bg-white dark:bg-slate-800 rounded-full flex items-center justify-center p-1.5 border border-slate-200 dark:border-slate-700">
-          <img src={settings.logoUrl} className="w-full h-full object-contain" />
-        </div>
-        <p className="text-[10px] font-black uppercase tracking-widest bn-font">
-          © {currentYear} {lang === 'bn' ? settings.nameBn : settings.nameEn}. {lang === 'bn' ? 'সর্বস্বত্ব সংরক্ষিত' : 'All Rights Reserved'}.
-        </p>
-      </div>
-      <div className="flex items-center gap-6">
-        <span className="text-[9px] font-black uppercase tracking-[0.2em] opacity-40 italic">{settings.sloganEn}</span>
-        <div className="h-4 w-[1px] bg-slate-300 dark:bg-slate-700"></div>
-        <p className="text-[9px] font-black uppercase tracking-widest">Version 2.5.0-PRO</p>
-      </div>
-    </footer>
-  );
-};
-
-const MobileBottomNav = () => {
-  const { lang } = useApp();
-  const t = UI_STRINGS[lang];
-  const navItems = [
-    { to: "/", icon: Home, label: t.nav.home },
-    { to: "/leaders", icon: Users, label: t.nav.leaders },
-    { to: "/events", icon: Calendar, label: t.nav.events },
-    { to: "/donate", icon: Heart, label: t.nav.donate },
-    { to: "/impact", icon: BarChart3, label: t.nav.impact },
-  ];
-
-  return (
-    <nav className="lg:hidden fixed bottom-0 left-0 w-full bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-around py-3 px-2 z-[200] shadow-[0_-4px_20px_rgba(0,0,0,0.05)] no-print">
-      {navItems.map((item) => (
-        <NavLink
-          key={item.to}
-          to={item.to}
-          className={({ isActive }) =>
-            `flex flex-col items-center gap-1 transition-all ${
-              isActive ? "text-[#064e3b] dark:text-emerald-500 scale-110" : "text-slate-400"
-            }`
-          }
-        >
-          <item.icon size={20} />
-          <span className="text-[8px] font-black uppercase tracking-widest bn-font">
-            {item.label}
-          </span>
-        </NavLink>
-      ))}
     </nav>
   );
 };
 
-const PublicLayout = () => {
-  const { lang, settings, theme, toggleTheme, setLang, currentUser } = useApp();
-  const t = UI_STRINGS[lang];
-  const [scrolled, setScrolled] = useState(false);
-
-  useEffect(() => {
-    const handle = () => setScrolled(window.scrollY > 40);
-    window.addEventListener('scroll', handle, { passive: true });
-    return () => window.removeEventListener('scroll', handle);
-  }, []);
-
+const MobileNav = () => {
+  const { lang } = useApp();
+  const items = [
+    { to: "/", icon: Home, label: lang === 'bn' ? 'হোম' : 'Home' },
+    { to: "/leaders", icon: Users, label: lang === 'bn' ? 'নেতৃত্ব' : 'Leaders' },
+    { to: "/donate", icon: Heart, label: lang === 'bn' ? 'দান' : 'Donate', main: true },
+    { to: "/events", icon: Calendar, label: lang === 'bn' ? 'ইভেন্ট' : 'Events' },
+    { to: "/impact", icon: BarChart3, label: lang === 'bn' ? 'প্রভাব' : 'Impact' },
+  ];
   return (
-    <div className="min-h-screen flex flex-col w-full overflow-x-hidden">
-       <header className={`fixed top-0 left-0 w-full z-[100] transition-all duration-500 ${scrolled ? 'glass-header py-2 md:py-3 shadow-sm' : 'bg-transparent py-4 md:py-6'}`}>
-          <div className="max-w-7xl mx-auto px-4 md:px-6 flex items-center justify-between">
-             <Link to="/" className="flex items-center gap-2 md:gap-4 group">
-                <div className="flex-shrink-0 w-10 h-10 md:w-14 md:h-14 aspect-square rounded-full bg-white shadow-xl flex items-center justify-center transition-transform group-hover:scale-105 overflow-hidden border border-slate-100">
-                  <img src={settings.logoUrl} className="w-full h-full object-cover" width="56" height="56" alt="Logo" decoding="async" />
-                </div>
-                <div className="flex flex-col">
-                   <h1 className={`text-xs sm:text-sm md:text-xl font-black bn-font uppercase leading-none mb-0.5 md:mb-1 transition-colors ${scrolled ? 'text-[#064e3b] dark:text-emerald-400' : 'text-white drop-shadow-md'}`}>{lang === 'bn' ? settings.nameBn : settings.nameEn}</h1>
-                   <p className={`text-[7px] md:text-[9px] font-bold uppercase tracking-[0.1em] md:tracking-[0.25em] transition-opacity ${scrolled ? 'text-[#b8860b] dark:text-amber-500' : 'text-white/80'}`}>{lang === 'bn' ? 'ঐক্য * শিক্ষা * শান্তি * সেবা * ক্রীড়া' : settings.sloganEn}</p>
-                </div>
-             </Link>
-
-             <div className="flex items-center gap-2 md:gap-3">
-                <nav className="hidden lg:flex items-center gap-1 mr-4">
-                  {Object.entries(t.nav).map(([k, label]) => (
-                    <NavLink key={k} to={k === 'home' ? '/' : `/${k}`} className={({ isActive }) => `px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest bn-font transition-all ${isActive ? 'bg-[#064e3b] text-white shadow-lg' : (scrolled ? 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800' : 'text-white hover:bg-white/10 hover:text-white')}`}>{label}</NavLink>
-                  ))}
-                </nav>
-
-                <div className="flex items-center gap-1 md:gap-2 p-1 rounded-xl md:rounded-2xl bg-slate-900/5 dark:bg-white/5 backdrop-blur-md border border-white/10">
-                  <button onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')} className={`w-8 h-8 md:w-10 md:h-10 rounded-lg md:rounded-xl text-[10px] md:text-xs font-black uppercase transition-all ${scrolled ? 'text-slate-900 dark:text-white' : 'text-white'}`}>{lang}</button>
-                  <button onClick={toggleTheme} className={`w-8 h-8 md:w-10 md:h-10 rounded-lg md:rounded-xl flex items-center justify-center transition-all ${scrolled ? 'text-slate-900 dark:text-white' : 'text-white'}`}>{theme === 'light' ? <Moon size={16}/> : <Sun size={16}/>}</button>
-                  {currentUser ? (
-                    <Link to="/admin" className="hidden sm:flex px-4 md:px-6 py-2 md:py-2.5 bg-emerald-500 text-white rounded-lg md:rounded-xl text-[9px] md:text-[10px] font-black uppercase tracking-widest">Admin</Link>
-                  ) : (
-                    <Link to="/login" className={`w-8 h-8 md:w-10 md:h-10 rounded-lg md:rounded-xl flex items-center justify-center transition-all shadow-lg ${scrolled ? 'bg-[#064e3b] text-white' : 'bg-white text-[#064e3b]'}`} aria-label="Login"><LogIn size={16}/></Link>
-                  )}
-                </div>
-             </div>
-          </div>
-       </header>
-
-       <main className="flex-grow pb-[var(--bottom-nav-height)] lg:pb-0 w-full overflow-x-hidden">
-          <Outlet />
-       </main>
-
-       <footer className="premium-footer py-12 md:py-24 px-6 md:px-8 no-print relative overflow-hidden w-full">
-          <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-12">
-             <div className="md:col-span-2 space-y-6">
-                <div className="flex items-center gap-4">
-                  <div className="w-16 h-16 bg-white rounded-full flex items-center justify-center p-2"><img src={settings.logoUrl} className="max-w-full" /></div>
-                  <div><h4 className="text-xl font-black bn-font">{lang === 'bn' ? settings.nameBn : settings.nameEn}</h4><p className="text-xs opacity-60 uppercase tracking-widest">{lang === 'bn' ? settings.estBn : settings.estEn}</p></div>
-                </div>
-                <p className="bn-font opacity-70 leading-relaxed text-sm">{t.footer.about}</p>
-             </div>
-             <div>
-                <h5 className="font-black uppercase tracking-widest mb-6">{t.footer.quickLinks}</h5>
-                <ul className="space-y-4 opacity-70 text-sm bn-font">
-                   {Object.entries(t.nav).map(([k, label]) => (
-                     <li key={k}><Link to={k === 'home' ? '/' : `/${k}`}>{label}</Link></li>
-                   ))}
-                </ul>
-             </div>
-             <div>
-                <h5 className="font-black uppercase tracking-widest mb-6">{t.footer.contact}</h5>
-                <ul className="space-y-4 opacity-70 text-sm bn-font">
-                   <li className="flex items-center gap-3"><MapPin size={16}/> {lang === 'bn' ? settings.addressBn : settings.addressEn}</li>
-                   <li className="flex items-center gap-3"><Phone size={16}/> {settings.phone}</li>
-                   <li className="flex items-center gap-3"><Mail size={16}/> {settings.email}</li>
-                </ul>
-             </div>
-          </div>
-       </footer>
-       <MobileBottomNav />
+    <div className="lg:hidden fixed bottom-0 left-0 right-0 z-[1000] mobile-nav-container h-24 px-6 flex items-center justify-around no-print">
+      {items.map(i => (
+        <NavLink key={i.to} to={i.to} className={({ isActive }) => `flex flex-col items-center gap-1.5 transition-all ${i.main ? 'relative -top-8' : ''} ${isActive ? 'text-[#064e3b] dark:text-emerald-400 scale-110' : 'text-slate-400'}`}>
+          {i.main ? <MasterLogo size="lg" /> : <i.icon size={22}/>}
+          <span className="text-[9px] font-black uppercase tracking-widest bn-font">{i.label}</span>
+        </NavLink>
+      ))}
     </div>
   );
 };
 
-// ==========================================
-// ADMIN DASHBOARD MODULES
-// ==========================================
-
-const AdminSectionHeader = ({ title, icon: Icon }: { title: string, icon: any }) => (
-  <div className="flex items-center gap-4 md:gap-6 mb-10 md:mb-16 border-b pb-6 md:pb-8 border-slate-200 dark:border-slate-800">
-    <div className="w-14 h-14 md:w-20 md:h-20 rounded-2xl md:rounded-3xl bg-[#064e3b] text-white flex items-center justify-center shadow-2xl"><Icon size={28} strokeWidth={2.5} /></div>
-    <h2 className="text-2xl sm:text-3xl md:text-5xl font-black uppercase tracking-tighter text-slate-900 dark:text-white leading-none truncate">{title}</h2>
-  </div>
-);
-
-// --- SETTINGS MANAGER ---
-const GlobalSettingsAdmin = () => {
-  const { lang, settings, setSettings, forceSync } = useApp();
-  const t = UI_STRINGS[lang].admin;
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<string | null>(null);
-
-  const handleGlobalSync = async () => {
-    if (isSyncing) return;
-    setIsSyncing(true);
-    setSyncStatus("Cloud-এ সেভ করা হচ্ছে...");
-    try {
-      const success = await forceSync();
-      if (success) {
-        setSyncStatus("সফলভাবে ক্লাউডে সেভ হয়েছে!");
-        setTimeout(() => setSyncStatus(null), 5000);
-      } else {
-        setSyncStatus("সেভ করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।");
-        setTimeout(() => setSyncStatus(null), 5000);
-      }
-    } catch (err) {
-      setSyncStatus("Error: ডাটাবেস এর সাথে যোগাযোগ বিচ্ছিন্ন।");
-      setTimeout(() => setSyncStatus(null), 5000);
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
+// --- Pages ---
+const HomePage = () => {
+  const { lang, settings } = useApp();
   return (
-    <div className="space-y-12 reveal-element">
-      <AdminSectionHeader title={t.titles.globalSettings} icon={Settings} />
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-12">
-        <div className="premium-card p-8 space-y-8 shadow-xl">
-           <h3 className="text-xl font-black bn-font border-b pb-4">Brand Identity (Logo & Flag)</h3>
-           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-              <div className="space-y-4">
-                <label className="text-xs font-black opacity-40 uppercase tracking-[0.2em]">Organization Logo</label>
-                <div className="flex flex-col gap-4">
-                   <div className="w-28 h-28 rounded-3xl border-2 border-slate-100 dark:border-slate-800 bg-white overflow-hidden flex items-center justify-center p-3 shadow-inner">
-                      <img src={settings.logoUrl} className="max-w-full max-h-full object-contain" alt="Logo Preview" />
-                   </div>
-                   <ImageUpload label="Update Logo" onUpload={(b) => setSettings({...settings, logoUrl: b})} />
-                </div>
-              </div>
-              <div className="space-y-4">
-                <label className="text-xs font-black opacity-40 uppercase tracking-[0.2em]">Organization Flag</label>
-                <div className="flex flex-col gap-4">
-                   <div className="w-28 h-20 rounded-2xl border-2 border-slate-100 dark:border-slate-800 bg-white overflow-hidden shadow-inner">
-                      <img src={settings.flagUrl} className="w-full h-full object-cover" alt="Flag Preview" />
-                   </div>
-                   <ImageUpload label="Update Flag" onUpload={(b) => setSettings({...settings, flagUrl: b})} />
-                </div>
-              </div>
-              <div className="md:col-span-2 space-y-2">
-                <label className="text-xs font-black opacity-40 uppercase tracking-widest">Org Name (BN)</label>
-                <input className="w-full p-4 rounded-xl bg-slate-50 dark:bg-slate-900 bn-font font-bold border border-slate-200 dark:border-slate-800" value={settings.nameBn} onChange={e => setSettings({...settings, nameBn: e.target.value})} />
-              </div>
-              <div className="md:col-span-2 space-y-2">
-                <label className="text-xs font-black opacity-40 uppercase tracking-widest">Org Name (EN)</label>
-                <input className="w-full p-4 rounded-xl bg-slate-50 dark:bg-slate-900 font-bold border border-slate-200 dark:border-slate-800" value={settings.nameEn} onChange={e => setSettings({...settings, nameEn: e.target.value})} />
-              </div>
-           </div>
+    <div className="space-y-0">
+      <section className="relative min-h-[90vh] flex items-center justify-center pt-32 pb-20 overflow-hidden">
+        <div className="absolute inset-0 z-0">
+          <img src={settings.homeHeaderUrl} loading="eager" className="w-full h-full object-cover" alt="Hero" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#064e3b] via-[#064e3b]/80 to-transparent"></div>
         </div>
-        
-        <div className="space-y-8">
-          <div className="premium-card p-8 space-y-6 shadow-xl">
-             <h3 className="text-xl font-black bn-font border-b pb-4">Hero Content Management</h3>
-             <div className="space-y-6">
-                <div className="space-y-2">
-                  <label className="text-xs font-black opacity-40 uppercase tracking-widest">Home Page Banner Image</label>
-                  <div className="flex flex-col gap-3">
-                    <img src={settings.homeHeaderUrl} className="w-full h-32 object-cover rounded-xl shadow-sm border border-slate-100" />
-                    <ImageUpload label="Change Banner" onUpload={(b) => setSettings({...settings, homeHeaderUrl: b})} />
-                  </div>
-                </div>
-             </div>
-          </div>
-          
-          <div className="flex flex-col items-end gap-4 bg-white/50 dark:bg-slate-900/50 p-6 rounded-[2rem] border border-dashed border-slate-200 dark:border-slate-800">
-             {syncStatus && (
-                <div className={`px-6 py-3 rounded-2xl text-[10px] font-black uppercase tracking-widest flex items-center gap-3 animate-pulse ${syncStatus.includes('Error') || syncStatus.includes('সমস্যা') ? 'bg-rose-500/10 text-rose-500' : 'bg-emerald-500/10 text-emerald-600'}`}>
-                   {syncStatus.includes('সফল') ? <CheckCircle size={16}/> : <RefreshCw size={16} className="animate-spin" />}
-                   {syncStatus}
-                </div>
-             )}
-             <PremiumBtn onClick={handleGlobalSync} variant="primary" className="px-16 py-6 text-base w-full shadow-2xl" disabled={isSyncing}>
-                {isSyncing ? <Loader2 size={24} className="animate-spin" /> : <Save size={24}/>} 
-                {isSyncing ? 'সিঙ্ক্রোনাইজ হচ্ছে...' : 'Permanently Save Branding to Cloud'}
-             </PremiumBtn>
-             <p className="text-[9px] font-bold uppercase opacity-40 tracking-widest text-right max-w-sm leading-relaxed">
-                লোগো, ফ্ল্যাগ বা নাম পরিবর্তনের পর অবশ্যই এই বাটনে ক্লিক করুন যাতে এটি স্থায়ীভাবে ডাটাবেসে সেভ হয় এবং সবার কাছে দৃশ্যমান হয়।
-             </p>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-// --- AUTH PAGE ---
-const AuthPage = () => {
-  const { setCurrentUser } = useApp();
-  const navigate = useNavigate();
-  const [pass, setPass] = useState('');
-
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (pass === 'admin123') {
-      const user: AuthUser = { id: 'admin', email: 'admin@azadi.org', name: 'Super Admin', role: 'ADMIN', createdAt: new Date().toISOString() };
-      setCurrentUser(user);
-      navigate('/admin');
-    } else {
-      alert("ভুল পাসওয়ার্ড। আবার চেষ্টা করুন।");
-    }
-  };
-
-  return (
-    <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
-      <div className="w-full max-w-md premium-card p-10 md:p-16 space-y-10 shadow-3xl">
-        <div className="text-center space-y-4">
-          <div className="w-20 h-20 bg-[#064e3b] text-white rounded-[2rem] flex items-center justify-center mx-auto shadow-2xl animate-pulse"><ShieldCheck size={40}/></div>
-          <h2 className="text-3xl font-black uppercase tracking-tight text-slate-900 dark:text-white">Admin Access</h2>
-          <p className="text-[10px] font-black uppercase tracking-[0.3em] opacity-40">Azadi Identity Portal</p>
-        </div>
-        <form onSubmit={handleLogin} className="space-y-6">
-          <input type="password" required className="w-full p-6 rounded-2xl bg-slate-100 dark:bg-slate-900 font-bold border-2 border-transparent focus:border-[#064e3b] outline-none transition-all shadow-inner" placeholder="Enter Admin Password" value={pass} onChange={e=>setPass(e.target.value)} />
-          <PremiumBtn type="submit" variant="primary" className="w-full py-7 text-base shadow-2xl">Login to Dashboard</PremiumBtn>
-        </form>
-      </div>
-    </div>
-  );
-};
-
-// --- REST OF THE COMPONENTS ---
-
-const EventManager = () => {
-  const { lang, events, setEvents } = useApp();
-  const t = UI_STRINGS[lang].admin;
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState<Partial<AzadiEvent>>({ titleBn: '', titleEn: '', date: '', locationBn: '', imageUrl: '', status: 'upcoming' });
-
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (editingId) {
-      setEvents(events.map(ev => ev.id === editingId ? { ...ev, ...form } as AzadiEvent : ev));
-    } else {
-      setEvents([{ ...form, id: Date.now().toString() } as AzadiEvent, ...events]);
-    }
-    setEditingId(null);
-    setForm({ titleBn: '', titleEn: '', date: '', locationBn: '', imageUrl: '', status: 'upcoming' });
-  };
-
-  return (
-    <div className="space-y-12 reveal-element">
-      <AdminSectionHeader title={t.titles.eventManager} icon={Calendar} />
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-12">
-        <form onSubmit={handleSave} className="premium-card p-8 space-y-6">
-           <h3 className="text-xl font-black bn-font">ইভেন্ট ম্যানেজমেন্ট</h3>
-           <div className="space-y-4">
-              <input required className="w-full p-4 rounded-xl bg-slate-50 dark:bg-slate-900 bn-font font-bold" placeholder="টাইটেল (BN)" value={form.titleBn} onChange={e => setForm({...form, titleBn: e.target.value})} />
-              <input required type="date" className="w-full p-4 rounded-xl bg-slate-50 dark:bg-slate-900 font-bold" value={form.date} onChange={e => setForm({...form, date: e.target.value})} />
-              <ImageUpload label="Upload Image" onUpload={(b) => setForm({...form, imageUrl: b})} />
-           </div>
-           <PremiumBtn type="submit" variant="primary" className="w-full py-4">Save Event</PremiumBtn>
-        </form>
-        <div className="lg:col-span-2 space-y-4">
-          {events.map(ev => (
-            <div key={ev.id} className="premium-card p-4 flex justify-between items-center">
-              <div className="flex items-center gap-4">
-                <img src={ev.imageUrl} className="w-12 h-12 rounded-lg object-cover" />
-                <h4 className="font-black bn-font">{lang === 'bn' ? ev.titleBn : ev.titleEn}</h4>
-              </div>
-              <button onClick={() => setEvents(events.filter(e => e.id !== ev.id))} className="text-rose-500 p-2"><Trash2/></button>
+        <div className="max-w-7xl mx-auto px-6 relative z-10 w-full">
+          <div className="max-w-3xl space-y-8 reveal-element">
+            <div className="inline-flex items-center gap-3 px-4 py-2 rounded-full bg-white/10 border border-white/20"><span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shadow-[0_0_10px_#f59e0b]"></span><span className="text-[10px] font-black uppercase tracking-[0.2em] text-white/90">{lang === 'bn' ? settings.estBn : settings.estEn}</span></div>
+            <h2 className="text-4xl md:text-7xl font-black bn-font text-white leading-[1.15] drop-shadow-2xl">{lang === 'bn' ? settings.homeHeroTitleBn : settings.homeHeroTitleEn}</h2>
+            <p className="text-lg md:text-xl text-white/90 bn-font leading-relaxed max-w-2xl">{lang === 'bn' ? settings.homeHeroSubBn : settings.homeHeroSubEn}</p>
+            <div className="flex flex-wrap gap-4 pt-4">
+               <PremiumBtn to="/donate" variant="amber" icon={Heart}>দান করুন / Donate Now</PremiumBtn>
+               <PremiumBtn to="/leaders" variant="secondary" className="!text-white border-white/40 hover:!bg-white/10">নেতৃত্ব / Leadership</PremiumBtn>
             </div>
-          ))}
+          </div>
         </div>
-      </div>
+      </section>
+      <section className="py-24 px-6 bg-slate-50 dark:bg-slate-950">
+        <div className="max-w-7xl mx-auto">
+           <SectionHeader title={lang === 'bn' ? settings.aboutPillarsTitleBn : settings.aboutPillarsTitleEn} />
+           <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-8">
+              {settings.aboutPillars.map(p => (
+                <div key={p.id} className="premium-card p-10 text-center space-y-6 group">
+                   <div className="w-16 h-16 rounded-2xl bg-emerald-50 dark:bg-emerald-900/20 flex items-center justify-center mx-auto text-[#064e3b] dark:text-emerald-400 group-hover:bg-[#064e3b] group-hover:text-white transition-all duration-500"><Globe size={32} /></div>
+                   <h3 className="text-xl font-black bn-font">{lang === 'bn' ? p.titleBn : p.titleEn}</h3>
+                   <p className="text-sm opacity-60 bn-font leading-relaxed">{lang === 'bn' ? p.descBn : p.descEn}</p>
+                </div>
+              ))}
+           </div>
+        </div>
+      </section>
     </div>
   );
 };
 
-const LeaderManager = () => {
-  const { lang, leaders, setLeaders } = useApp();
-  const t = UI_STRINGS[lang].admin;
-  const [form, setForm] = useState<Partial<Leader>>({ nameBn: '', nameEn: '', designationBn: '', photoUrl: '', phone: '' });
-
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    setLeaders([{ ...form, id: Date.now().toString(), order: leaders.length + 1 } as Leader, ...leaders]);
-    setForm({ nameBn: '', nameEn: '', designationBn: '', photoUrl: '', phone: '' });
-  };
-
+const LeadersPage = () => {
+  const { leaders, lang } = useApp();
   return (
-    <div className="space-y-12 reveal-element">
-      <AdminSectionHeader title={t.titles.leadershipLab} icon={Users} />
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-12">
-        <form onSubmit={handleSave} className="premium-card p-8 space-y-6">
-           <h3 className="text-xl font-black bn-font">নেতৃত্ব যোগ করুন</h3>
-           <div className="space-y-4">
-              <input required className="w-full p-4 rounded-xl bg-slate-50 dark:bg-slate-900 bn-font font-bold" placeholder="নাম (BN)" value={form.nameBn} onChange={e => setForm({...form, nameBn: e.target.value})} />
-              <ImageUpload label="Upload Photo" onUpload={(b) => setForm({...form, photoUrl: b})} />
-           </div>
-           <PremiumBtn type="submit" variant="primary" className="w-full py-4">Save Leader</PremiumBtn>
-        </form>
-        <div className="lg:col-span-2 space-y-4">
+    <div className="pt-40 pb-32 px-6 bg-slate-50 dark:bg-slate-950 min-h-screen">
+      <div className="max-w-7xl mx-auto">
+        <SectionHeader title={lang === 'bn' ? 'আমাদের নেতৃত্ব' : 'Our Leadership'} sub={lang === 'bn' ? 'সংগঠনের মূল চালিকাশক্তি যারা নিঃস্বার্থভাবে কাজ করে চলেছেন।' : 'The driving forces of our organization working selflessly.'} />
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-10">
            {leaders.map(l => (
-             <div key={l.id} className="premium-card p-4 flex justify-between items-center">
-               <h4 className="font-black bn-font">{lang === 'bn' ? l.nameBn : l.nameEn}</h4>
-               <button onClick={() => setLeaders(leaders.filter(item => item.id !== l.id))} className="text-rose-500 p-2"><Trash2/></button>
+             <div key={l.id} className="premium-card p-10 flex flex-col items-center text-center space-y-6 group">
+                <MasterLogo size="xl" url={l.photoUrl} />
+                <div>
+                   <h3 className="text-2xl font-black bn-font">{lang === 'bn' ? l.nameBn : l.nameEn}</h3>
+                   <p className="text-amber-600 font-bold uppercase tracking-widest text-[10px] mt-1">{lang === 'bn' ? l.designationBn : l.designationEn}</p>
+                </div>
+                <p className="text-sm italic opacity-60 bn-font leading-relaxed">"{lang === 'bn' ? l.messageBn : l.messageEn}"</p>
+                <div className="pt-6 border-t w-full flex justify-center gap-4">
+                   <a href={`tel:${l.phone}`} className="p-3 bg-slate-100 dark:bg-slate-800 rounded-xl hover:bg-emerald-500 hover:text-white transition-all"><Phone size={18}/></a>
+                   <button className="p-3 bg-slate-100 dark:bg-slate-800 rounded-xl hover:bg-amber-500 hover:text-white transition-all"><Mail size={18}/></button>
+                </div>
              </div>
            ))}
         </div>
@@ -713,190 +348,636 @@ const LeaderManager = () => {
   );
 };
 
-const DonationAdmin = () => {
-  const { donations, setDonations } = useApp();
-  return (
-    <div className="space-y-8">
-      <AdminSectionHeader title="Accounting Control" icon={Receipt} />
-      {donations.map(d => (
-        <div key={d.id} className="premium-card p-6 flex justify-between items-center border-l-4 border-emerald-500">
-          <div><h4 className="font-black">{d.donorName}</h4><p className="text-xs opacity-50">৳{d.amount} • {d.paymentMethod}</p></div>
-          <div className="flex gap-2">
-            <button onClick={() => setDonations(donations.filter(x => x.id !== d.id))} className="text-rose-500"><Trash2 size={20}/></button>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-};
-
-const LetterHeadManager = () => {
-  const { lang, settings, setSettings, leaders } = useApp();
-  return (
-    <div className="space-y-8 no-print">
-      <AdminSectionHeader title="Letter Head Editor" icon={FileSignature} />
-      <div className="premium-card p-8 space-y-6">
-        <textarea className="w-full h-80 p-6 bg-slate-50 dark:bg-slate-900 rounded-2xl bn-font" value={lang === 'bn' ? settings.lhContentBn : settings.lhContentEn} onChange={e => setSettings({...settings, [lang === 'bn' ? 'lhContentBn' : 'lhContentEn']: e.target.value})} />
-        <PremiumBtn onClick={() => window.print()} variant="success"><Printer size={20}/> Print View</PremiumBtn>
-      </div>
-    </div>
-  );
-};
-
-// --- PUBLIC PAGES ---
-const HomePage = () => {
-  const { lang, settings } = useApp();
-  return (
-    <section className="relative min-h-screen flex items-center justify-center overflow-hidden py-40">
-      <div className="absolute inset-0 z-0"><img src={settings.homeHeaderUrl} className="w-full h-full object-cover" /><div className="absolute inset-0 hero-overlay"></div></div>
-      <div className="max-w-7xl mx-auto px-6 relative z-10 text-center lg:text-left space-y-10">
-        <h2 className="text-6xl md:text-8xl font-black bn-font text-white leading-tight drop-shadow-2xl">{lang === 'bn' ? settings.homeHeroTitleBn : settings.homeHeroTitleEn}</h2>
-        <p className="text-xl md:text-2xl text-slate-100 bn-font max-w-2xl font-medium">{lang === 'bn' ? settings.homeHeroSubBn : settings.homeHeroSubEn}</p>
-        <div className="flex gap-6 justify-center lg:justify-start">
-           <PremiumBtn to="/donate">Donate Now</PremiumBtn>
-           <PremiumBtn to="/about" variant="secondary">Learn More</PremiumBtn>
-        </div>
-      </div>
-    </section>
-  );
-};
-
-const LeadersPage = () => {
-  const { lang, leaders } = useApp();
-  return (
-    <div className="pt-32 pb-24 px-6 max-w-7xl mx-auto">
-      <SectionTitle title={lang === 'bn' ? 'আমাদের নেতৃত্ব' : 'Our Leadership'} />
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-12">
-        {leaders.map(l => (
-          <div key={l.id} className="premium-card overflow-hidden">
-            <img src={l.photoUrl} className="w-full h-80 object-cover" />
-            <div className="p-8"><h3 className="text-2xl font-black bn-font">{lang === 'bn' ? l.nameBn : l.nameEn}</h3><p className="text-[#b8860b] font-bold">{lang === 'bn' ? l.designationBn : l.designationEn}</p></div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
-
 const EventsPage = () => {
-  const { lang, events } = useApp();
-  return (
-    <div className="pt-32 pb-24 px-6 max-w-7xl mx-auto">
-      <SectionTitle title={lang === 'bn' ? 'কার্যক্রম ও ইভেন্ট' : 'Activities & Events'} />
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-12">
-        {events.map(e => (
-          <div key={e.id} className="premium-card overflow-hidden">
-            <img src={e.imageUrl} className="w-full h-80 object-cover" />
-            <div className="p-8"><h3 className="text-2xl font-black bn-font">{lang === 'bn' ? e.titleBn : e.titleEn}</h3><p className="opacity-50">{e.date}</p></div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
+  const { events, lang } = useApp();
+  const [filter, setFilter] = useState<'all' | 'upcoming' | 'completed'>('all');
+  const filtered = useMemo(() => filter === 'all' ? events : events.filter(e => e.status === filter), [events, filter]);
 
-const AboutPage = () => {
-  const { lang, settings } = useApp();
   return (
-    <div className="pt-40 pb-24 px-6 max-w-4xl mx-auto text-center">
-      <SectionTitle title={lang === 'bn' ? settings.aboutHeroTitleBn : settings.aboutHeroTitleEn} />
-      <p className="text-xl leading-relaxed bn-font text-slate-600 dark:text-slate-300">{lang === 'bn' ? settings.aboutIntroParaBn : settings.aboutIntroParaEn}</p>
+    <div className="pt-40 pb-32 px-6 bg-slate-50 dark:bg-slate-950 min-h-screen">
+      <div className="max-w-7xl mx-auto">
+        <SectionHeader title={lang === 'bn' ? 'কার্যক্রম ও ইভেন্ট' : 'Activities & Events'} />
+        <div className="flex justify-center gap-4 mb-12">
+           {['all', 'upcoming', 'completed'].map(f => (
+             <button key={f} onClick={() => setFilter(f as any)} className={`px-6 py-2 rounded-full text-[10px] font-black uppercase tracking-widest transition-all ${filter === f ? 'bg-[#064e3b] text-white shadow-lg' : 'bg-white dark:bg-slate-900 text-slate-400'}`}>{f}</button>
+           ))}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-12">
+           {filtered.map(e => (
+             <div key={e.id} className="premium-card overflow-hidden group flex flex-col">
+                <div className="h-72 overflow-hidden relative">
+                   <img src={e.imageUrl} loading="lazy" className="w-full h-full object-cover group-hover:scale-110 transition-all duration-700" alt={e.titleEn} />
+                   <div className={`absolute top-6 left-6 px-4 py-2 text-white rounded-full text-[10px] font-black uppercase tracking-widest shadow-lg ${e.status === 'upcoming' ? 'bg-amber-500' : 'bg-[#064e3b]'}`}>{e.status}</div>
+                </div>
+                <div className="p-10 space-y-6 flex-grow flex flex-col justify-between">
+                   <div className="space-y-4">
+                      <div className="flex items-center gap-4 text-amber-600">
+                         <Calendar size={18}/> <span className="text-[11px] font-black tracking-widest uppercase">{e.date}</span>
+                         <span className="w-1.5 h-1.5 rounded-full bg-slate-300"></span>
+                         <MapPin size={18}/> <span className="text-[11px] font-black tracking-widest uppercase">{lang === 'bn' ? e.locationBn : e.locationEn}</span>
+                      </div>
+                      <h3 className="text-2xl font-black bn-font">{lang === 'bn' ? e.titleBn : e.titleEn}</h3>
+                      <p className="opacity-60 bn-font leading-relaxed text-sm">{lang === 'bn' ? e.descriptionBn : e.descriptionEn}</p>
+                   </div>
+                   <button className="flex items-center gap-3 text-[10px] font-black uppercase tracking-widest text-[#064e3b] dark:text-emerald-400 group-hover:gap-5 transition-all mt-6 pt-6 border-t">See Gallery <ArrowRight size={16}/></button>
+                </div>
+             </div>
+           ))}
+        </div>
+      </div>
     </div>
   );
 };
 
 const DonationPage = () => {
-  const { lang, settings } = useApp();
-  return (
-    <div className="pt-40 pb-24 px-6 max-w-4xl mx-auto text-center">
-      <SectionTitle title={lang === 'bn' ? settings.donationHeroTitleBn : settings.donationHeroTitleEn} />
-      <div className="premium-card p-12 bg-slate-50 dark:bg-slate-900 border-l-4 border-[#064e3b]">
-         <h4 className="text-3xl font-black bn-font mb-4">বিকাশ / নগদ পেমেন্ট করুন</h4>
-         <p className="text-2xl font-bold">{settings.phone}</p>
-         <p className="mt-4 opacity-50">পেমেন্ট করার পর ট্রানজেকশন আইডি আমাদের অ্যাডমিনকে জানান।</p>
-      </div>
-    </div>
-  );
-};
+  const { settings, lang, notify } = useApp();
+  const [loading, setLoading] = useState(false);
+  const [form, setForm] = useState({ donorName: '', phone: '', amount: '', transactionId: '', purpose: 'General Fund' });
 
-const ImpactDashboard = () => {
-  const { lang, donations } = useApp();
-  const total = donations.reduce((acc, curr) => acc + curr.amount, 0);
-  return (
-    <div className="pt-32 pb-24 px-6 max-w-7xl mx-auto">
-      <SectionTitle title="Impact Analytics" />
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-        <div className="premium-card p-10 text-center"><h3 className="text-5xl font-black text-emerald-500">৳{total.toLocaleString()}</h3><p className="uppercase tracking-widest text-xs mt-4">Total Aid Collected</p></div>
-        <div className="premium-card p-10 text-center"><h3 className="text-5xl font-black text-amber-500">1,850+</h3><p className="uppercase tracking-widest text-xs mt-4">Families Assisted</p></div>
-        <div className="premium-card p-10 text-center"><h3 className="text-5xl font-black text-indigo-500">32</h3><p className="uppercase tracking-widest text-xs mt-4">Completed Projects</p></div>
-      </div>
-    </div>
-  );
-};
-
-// --- ADMIN SHELL ---
-const AdminDashboard = () => {
-  const { lang, currentUser, settings } = useApp();
-  const [activeTab, setActiveTab] = useState<'donations' | 'events' | 'leadership' | 'settings' | 'letterhead'>('donations');
-
-  if (!currentUser) return <Navigate to="/login" replace />;
-
-  const menu = [
-    { id: 'donations', l: UI_STRINGS[lang].admin.sidebar.donations, i: Heart },
-    { id: 'events', l: UI_STRINGS[lang].admin.sidebar.events, i: Calendar },
-    { id: 'leadership', l: UI_STRINGS[lang].admin.sidebar.leadership, i: Users },
-    { id: 'letterhead', l: UI_STRINGS[lang].admin.sidebar.letterhead, i: FileSignature },
-    { id: 'settings', l: UI_STRINGS[lang].admin.sidebar.settings, i: Settings }
-  ];
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.donorName || !form.amount || !form.transactionId) return notify('error', 'সব তথ্য প্রদান করুন।');
+    setLoading(true);
+    try {
+      if (DB_LIVE && db) await addDoc(collection(db, 'donations'), { ...form, paymentMethod: 'Online', amount: Number(form.amount), status: 'pending', createdAt: serverTimestamp() });
+      notify('success', 'তথ্য সফলভাবে পাঠানো হয়েছে।');
+      setForm({ donorName: '', phone: '', amount: '', transactionId: '', purpose: 'General Fund' });
+    } catch (err) { notify('error', 'সার্ভার সমস্যা।'); }
+    finally { setLoading(false); }
+  };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col w-full">
-      {/* Admin Navbar */}
-      <AdminNavbar />
-
-      <div className="flex-grow flex flex-col lg:flex-row w-full overflow-hidden">
-        {/* Admin Sidebar */}
-        <aside className="w-full lg:w-72 bg-[#064e3b] text-white p-6 flex flex-col gap-8 no-print lg:h-[calc(100vh-5rem)] sticky top-20 z-40">
-           <nav className="flex flex-col gap-2 flex-grow">
-              {menu.map(item => (
-                <button 
-                  key={item.id} 
-                  onClick={() => setActiveTab(item.id as any)} 
-                  className={`flex items-center gap-4 px-5 py-4 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === item.id ? 'bg-white text-[#064e3b] shadow-xl' : 'opacity-60 hover:opacity-100 hover:bg-white/10'}`}
-                >
-                  <item.i size={18}/> 
-                  <span>{item.l}</span>
-                </button>
-              ))}
-           </nav>
-           <div className="p-4 bg-emerald-900/30 rounded-2xl border border-white/10">
-              <p className="text-[8px] font-black uppercase tracking-widest opacity-40 mb-2">Logged in as</p>
-              <div className="flex items-center gap-3">
-                 <div className="w-8 h-8 rounded-full bg-emerald-500 flex items-center justify-center text-[10px] font-bold">
-                    {currentUser.name.charAt(0)}
-                 </div>
-                 <div className="flex flex-col">
-                    <span className="text-[10px] font-bold truncate max-w-[120px]">{currentUser.name}</span>
-                    <span className="text-[8px] opacity-60">ID: {currentUser.id}</span>
+    <div className="pt-40 pb-32 px-6 bg-slate-50 dark:bg-slate-950 min-h-screen">
+      <div className="max-w-7xl mx-auto space-y-20">
+        <header className="relative h-72 md:h-96 rounded-[3rem] overflow-hidden shadow-2xl reveal-element">
+           <img src={settings.donationCalligraphyUrl} className="w-full h-full object-cover" alt="Donate" />
+           <div className="absolute inset-0 bg-[#064e3b]/80 flex flex-col items-center justify-center text-center p-6 space-y-4">
+              <h2 className="text-3xl md:text-5xl font-black bn-font text-white">{lang === 'bn' ? settings.donationHeroTitleBn : settings.donationHeroTitleEn}</h2>
+              <p className="text-white/80 bn-font max-w-xl text-lg">{lang === 'bn' ? settings.donationHeroSubBn : settings.donationHeroSubEn}</p>
+           </div>
+        </header>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-16 items-start">
+           <div className="space-y-10">
+              <div className="premium-card p-10 space-y-8 border-l-[10px] border-amber-500 shadow-xl">
+                 <div className="flex items-center gap-6"><div className="w-16 h-16 bg-emerald-500 rounded-3xl flex items-center justify-center text-white shadow-lg"><Phone size={32}/></div><h3 className="text-2xl font-black bn-font text-[#064e3b] dark:text-emerald-400">Payment Number</h3></div>
+                 <div className="p-8 bg-[#064e3b] rounded-[2rem] text-white space-y-6 relative overflow-hidden group">
+                    <div className="flex justify-between items-center opacity-60 text-[10px] font-black uppercase tracking-widest"><span>Bkash / Nagad Personal</span><Share2 size={16}/></div>
+                    <p className="text-5xl font-black tracking-tighter group-hover:scale-110 transition-transform origin-left">{settings.phone}</p>
+                    <div className="pt-6 border-t border-white/10 flex items-center gap-3 text-xs opacity-80"><ShieldCheck size={18} className="text-emerald-400"/><span>১০০% নিরাপদ ও স্বচ্ছ লেনদেন</span></div>
                  </div>
               </div>
            </div>
-        </aside>
-
-        {/* Admin Content Area */}
-        <main className="flex-grow p-6 md:p-12 overflow-y-auto w-full lg:h-[calc(100vh-5rem)]">
-           <div className="max-w-7xl mx-auto min-h-full pb-10">
-              {activeTab === 'donations' && <DonationAdmin />}
-              {activeTab === 'events' && <EventManager />}
-              {activeTab === 'leadership' && <LeaderManager />}
-              {activeTab === 'letterhead' && <LetterHeadManager />}
-              {activeTab === 'settings' && <GlobalSettingsAdmin />}
-           </div>
-        </main>
+           <form onSubmit={submit} className="premium-card p-12 space-y-8 shadow-2xl">
+              <h3 className="text-2xl font-black bn-font flex items-center gap-3"><Send className="text-amber-500" size={24}/> অনুদানের তথ্য পাঠান</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                 <div className="space-y-2"><label className="text-[10px] font-black uppercase opacity-40 ml-2">পূর্ণ নাম</label><input required className="w-full p-4 rounded-2xl border-2 font-bold focus:border-[#064e3b] outline-none" placeholder="Name" value={form.donorName} onChange={e => setForm({...form, donorName: e.target.value})}/></div>
+                 <div className="space-y-2"><label className="text-[10px] font-black uppercase opacity-40 ml-2">মোবাইল</label><input required type="tel" className="w-full p-4 rounded-2xl border-2 font-bold focus:border-[#064e3b] outline-none" placeholder="Mobile" value={form.phone} onChange={e => setForm({...form, phone: e.target.value})}/></div>
+                 <div className="space-y-2 md:col-span-2"><label className="text-[10px] font-black uppercase opacity-40 ml-2">টাকার পরিমাণ (৳)</label><input required type="number" className="w-full p-5 rounded-2xl border-2 font-black text-3xl text-emerald-600 focus:border-[#064e3b] outline-none" placeholder="৳ 0.00" value={form.amount} onChange={e => setForm({...form, amount: e.target.value})}/></div>
+                 <div className="space-y-2 md:col-span-2"><label className="text-[10px] font-black uppercase opacity-40 ml-2">Transaction ID</label><input required className="w-full p-4 rounded-2xl border-2 font-black uppercase tracking-widest focus:border-[#064e3b] outline-none" placeholder="TXN-ID" value={form.transactionId} onChange={e => setForm({...form, transactionId: e.target.value})}/></div>
+              </div>
+              <PremiumBtn type="submit" variant="amber" className="w-full h-16" disabled={loading} icon={loading ? Loader2 : CreditCard}>
+                 {loading ? 'প্রক্রিয়াধীন...' : 'অনদান সম্পন্ন করুন'}
+              </PremiumBtn>
+           </form>
+        </div>
       </div>
+    </div>
+  );
+};
 
-      {/* Admin Footer */}
-      <AdminFooter />
+const ImpactPage = () => {
+  const { lang } = useApp();
+  return (
+    <div className="pt-40 pb-32 px-6 bg-slate-50 dark:bg-slate-950 min-h-screen">
+      <div className="max-w-7xl mx-auto">
+        <SectionHeader 
+          title={lang === 'bn' ? 'আমাদের প্রভাব' : 'Our Impact'} 
+          sub={lang === 'bn' ? 'পরিসংখ্যানের মাধ্যমে আমাদের সাফল্যের চিত্র।' : 'A visualization of our success through statistics.'} 
+        />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+           {[
+             { label: lang === 'bn' ? 'মোট ইভেন্ট' : 'Total Events', val: '৫০+', icon: Calendar },
+             { label: lang === 'bn' ? 'উপকারভোগী' : 'Beneficiaries', val: '৫০০০+', icon: Heart },
+             { label: lang === 'bn' ? 'সদস্য' : 'Members', val: '২০০+', icon: Users },
+           ].map((stat, i) => (
+             <div key={i} className="premium-card p-10 text-center space-y-4">
+                <div className="w-16 h-16 rounded-full bg-emerald-50 dark:bg-emerald-900/20 flex items-center justify-center mx-auto text-[#064e3b] dark:text-emerald-400">
+                  <stat.icon size={32} />
+                </div>
+                <h3 className="text-4xl font-black text-[#064e3b] dark:text-emerald-400">{stat.val}</h3>
+                <p className="text-[10px] font-black uppercase tracking-widest opacity-40">{stat.label}</p>
+             </div>
+           ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// --- ADMIN SUB-MODULES ---
+
+const LeaderManagement = () => {
+  const { leaders, notify } = useApp();
+  const [editing, setEditing] = useState<Partial<Leader> | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      if (editing?.id) {
+        await updateDoc(doc(db, 'leaders', editing.id), editing);
+        notify('success', 'নেতৃত্ব তথ্য আপডেট হয়েছে।');
+      } else {
+        await addDoc(collection(db, 'leaders'), { ...editing, order: leaders.length + 1 });
+        notify('success', 'নতুন নেতৃত্ব যোগ করা হয়েছে।');
+      }
+      setEditing(null);
+    } catch (err) { notify('error', 'সার্ভার সমস্যা।'); }
+    finally { setLoading(false); }
+  };
+
+  const remove = async (id: string) => {
+    if (!confirm('আপনি কি নিশ্চিত?')) return;
+    try {
+      await deleteDoc(doc(db, 'leaders', id));
+      notify('success', 'ডিলিট সফল হয়েছে।');
+    } catch (err) { notify('error', 'ডিলিট ব্যর্থ হয়েছে।'); }
+  };
+
+  return (
+    <div className="space-y-8 animate-in fade-in">
+       <div className="flex justify-between items-center">
+          <h3 className="text-2xl font-black bn-font">নেতৃত্ব ম্যানেজমেন্ট</h3>
+          <PremiumBtn onClick={() => setEditing({})} variant="amber" icon={Plus}>নতুন যোগ করুন</PremiumBtn>
+       </div>
+
+       {editing && (
+         <form onSubmit={save} className="premium-card p-8 space-y-6 border-2 border-amber-500 bg-amber-50/10">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+               <input required placeholder="নাম (বাংলা)" className="p-4 rounded-xl border" value={editing.nameBn || ''} onChange={e => setEditing({...editing, nameBn: e.target.value})}/>
+               <input required placeholder="নাম (English)" className="p-4 rounded-xl border" value={editing.nameEn || ''} onChange={e => setEditing({...editing, nameEn: e.target.value})}/>
+               <input required placeholder="পদবী (বাংলা)" className="p-4 rounded-xl border" value={editing.designationBn || ''} onChange={e => setEditing({...editing, designationBn: e.target.value})}/>
+               <input required placeholder="পদবী (English)" className="p-4 rounded-xl border" value={editing.designationEn || ''} onChange={e => setEditing({...editing, designationEn: e.target.value})}/>
+               <input placeholder="ফোন" className="p-4 rounded-xl border" value={editing.phone || ''} onChange={e => setEditing({...editing, phone: e.target.value})}/>
+               <ImageUploaderWidget label="নেতার ছবি আপলোড" current={editing.photoUrl} onUpload={(b: string) => setEditing({...editing, photoUrl: b})} className="md:col-span-2" />
+            </div>
+            <textarea placeholder="বাণী / মেসেজ" className="w-full p-4 rounded-xl border" rows={3} value={editing.messageBn || ''} onChange={e => setEditing({...editing, messageBn: e.target.value})}/>
+            <div className="flex gap-4">
+               <PremiumBtn type="submit" variant="success" disabled={loading} icon={Save}>{loading ? 'সেভ হচ্ছে...' : 'সেভ করুন'}</PremiumBtn>
+               <PremiumBtn onClick={() => setEditing(null)} variant="secondary">বাতিল</PremiumBtn>
+            </div>
+         </form>
+       )}
+
+       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {leaders.map(l => (
+            <div key={l.id} className="premium-card p-6 flex items-center gap-4">
+               <MasterLogo size="sm" url={l.photoUrl} />
+               <div className="flex-grow">
+                  <h4 className="font-black bn-font leading-none">{l.nameBn}</h4>
+                  <p className="text-[9px] uppercase font-bold opacity-40 mt-1">{l.designationEn}</p>
+               </div>
+               <div className="flex gap-2">
+                  <button onClick={() => setEditing(l)} className="p-2 text-indigo-500 hover:bg-indigo-50 rounded-lg"><Edit size={16}/></button>
+                  <button onClick={() => remove(l.id)} className="p-2 text-rose-500 hover:bg-rose-50 rounded-lg"><Trash2 size={16}/></button>
+               </div>
+            </div>
+          ))}
+       </div>
+    </div>
+  );
+};
+
+const EventManagement = () => {
+  const { events, notify } = useApp();
+  const [editing, setEditing] = useState<Partial<AzadiEvent> | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      if (editing?.id) {
+        await updateDoc(doc(db, 'events', editing.id), editing);
+        notify('success', 'ইভেন্ট আপডেট হয়েছে।');
+      } else {
+        await addDoc(collection(db, 'events'), { ...editing, createdAt: serverTimestamp() });
+        notify('success', 'নতুন ইভেন্ট যোগ করা হয়েছে।');
+      }
+      setEditing(null);
+    } catch (err) { notify('error', 'ত্রুটি ঘটেছে।'); }
+    finally { setLoading(false); }
+  };
+
+  return (
+    <div className="space-y-8 animate-in fade-in">
+       <div className="flex justify-between items-center">
+          <h3 className="text-2xl font-black bn-font">ইভেন্ট ম্যানেজমেন্ট</h3>
+          <PremiumBtn onClick={() => setEditing({ status: 'upcoming' })} variant="amber" icon={Plus}>নতুন ইভেন্ট</PremiumBtn>
+       </div>
+
+       {editing && (
+         <form onSubmit={save} className="premium-card p-8 space-y-6 border-2 border-emerald-500">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+               <input required placeholder="টাইটেল (বাংলা)" className="p-4 rounded-xl border" value={editing.titleBn || ''} onChange={e => setEditing({...editing, titleBn: e.target.value})}/>
+               <input required placeholder="টাইটেল (English)" className="p-4 rounded-xl border" value={editing.titleEn || ''} onChange={e => setEditing({...editing, titleEn: e.target.value})}/>
+               <input required placeholder="তারিখ" className="p-4 rounded-xl border" value={editing.date || ''} onChange={e => setEditing({...editing, date: e.target.value})}/>
+               <input required placeholder="লোকেশন" className="p-4 rounded-xl border" value={editing.locationBn || ''} onChange={e => setEditing({...editing, locationBn: e.target.value})}/>
+               <select className="p-4 rounded-xl border" value={editing.status} onChange={e => setEditing({...editing, status: e.target.value as any})}>
+                  <option value="upcoming">আসন্ন (Upcoming)</option>
+                  <option value="completed">সম্পন্ন (Completed)</option>
+               </select>
+               <ImageUploaderWidget label="ইভেন্ট ফটো আপলোড" current={editing.imageUrl} onUpload={(b: string) => setEditing({...editing, imageUrl: b})} className="md:col-span-2" />
+            </div>
+            <textarea placeholder="বিস্তারিত বর্ণনা" className="w-full p-4 rounded-xl border" rows={4} value={editing.descriptionBn || ''} onChange={e => setEditing({...editing, descriptionBn: e.target.value})}/>
+            <div className="flex gap-4">
+               <PremiumBtn type="submit" variant="success" disabled={loading} icon={Save}>{loading ? 'প্রক্রিয়াধীন...' : 'ইভেন্ট সেভ করুন'}</PremiumBtn>
+               <PremiumBtn onClick={() => setEditing(null)} variant="secondary">বাতিল</PremiumBtn>
+            </div>
+         </form>
+       )}
+
+       <div className="space-y-4">
+          {events.map(ev => (
+            <div key={ev.id} className="premium-card p-6 flex items-center justify-between group">
+               <div className="flex items-center gap-6">
+                  <img src={ev.imageUrl} className="w-20 h-20 rounded-xl object-cover shadow-lg" alt="Event" />
+                  <div>
+                     <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-1 rounded-full ${ev.status === 'upcoming' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>{ev.status}</span>
+                     <h4 className="text-lg font-black bn-font mt-2">{ev.titleBn}</h4>
+                     <p className="text-xs opacity-40">{ev.date} | {ev.locationBn}</p>
+                  </div>
+               </div>
+               <div className="flex gap-3">
+                  <button onClick={() => setEditing(ev)} className="p-3 bg-slate-100 hover:bg-amber-500 hover:text-white rounded-xl transition-all"><Edit size={18}/></button>
+                  <button onClick={async () => { if(confirm('Delete?')) await deleteDoc(doc(db, 'events', ev.id)) }} className="p-3 bg-slate-100 hover:bg-rose-500 hover:text-white rounded-xl transition-all"><Trash2 size={18}/></button>
+               </div>
+            </div>
+          ))}
+       </div>
+    </div>
+  );
+};
+
+const DonationManagement = () => {
+  const { allDonations, notify } = useApp();
+  const [showCashForm, setShowCashForm] = useState(false);
+  const [cashForm, setCashForm] = useState({ donorName: '', amount: '', phone: '', purpose: 'General' });
+
+  const addCashDonation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await addDoc(collection(db, 'donations'), { ...cashForm, amount: Number(cashForm.amount), paymentMethod: 'Cash', status: 'approved', transactionId: 'CASH-' + Date.now(), createdAt: serverTimestamp() });
+      notify('success', 'ক্যাশ ডোনেশন রেকর্ড করা হয়েছে।');
+      setShowCashForm(false);
+      setCashForm({ donorName: '', amount: '', phone: '', purpose: 'General' });
+    } catch (e) { notify('error', 'সার্ভার সমস্যা।'); }
+  };
+
+  return (
+    <div className="space-y-8 animate-in fade-in">
+       <div className="flex justify-between items-center">
+          <h3 className="text-2xl font-black bn-font">ডোনেশন ম্যানেজমেন্ট</h3>
+          <PremiumBtn onClick={() => setShowCashForm(true)} variant="success" icon={CreditCard}>ক্যাশ সংগ্রহ করুন</PremiumBtn>
+       </div>
+
+       {showCashForm && (
+         <form onSubmit={addCashDonation} className="premium-card p-8 border-2 border-emerald-500 grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+            <div className="space-y-2"><label className="text-[10px] font-black uppercase opacity-40 ml-2">দাতার নাম</label><input required className="w-full p-4 rounded-xl border" value={cashForm.donorName} onChange={e => setCashForm({...cashForm, donorName: e.target.value})}/></div>
+            <div className="space-y-2"><label className="text-[10px] font-black uppercase opacity-40 ml-2">টাকা</label><input type="number" required className="w-full p-4 rounded-xl border" value={cashForm.amount} onChange={e => setCashForm({...cashForm, amount: e.target.value})}/></div>
+            <div className="space-y-2"><label className="text-[10px] font-black uppercase opacity-40 ml-2">ফোন</label><input className="w-full p-4 rounded-xl border" value={cashForm.phone} onChange={e => setCashForm({...cashForm, phone: e.target.value})}/></div>
+            <div className="flex gap-2">
+               <PremiumBtn type="submit" variant="success" className="w-full">রেকর্ড</PremiumBtn>
+               <button type="button" onClick={() => setShowCashForm(false)} className="p-4 bg-slate-100 rounded-xl"><X/></button>
+            </div>
+         </form>
+       )}
+
+       <div className="overflow-x-auto rounded-[2rem] border dark:border-slate-800 shadow-xl bg-white dark:bg-slate-900">
+          <table className="w-full text-left">
+             <thead className="bg-[#064e3b] text-white text-[10px] font-black uppercase tracking-widest">
+                <tr>
+                   <th className="p-6">দাতা</th>
+                   <th className="p-6">পদ্ধতি</th>
+                   <th className="p-6">পরিমাণ</th>
+                   <th className="p-6">স্ট্যাটাস</th>
+                   <th className="p-6 text-right">অ্যাকশন</th>
+                </tr>
+             </thead>
+             <tbody className="divide-y dark:divide-slate-800">
+                {allDonations.map(d => (
+                  <tr key={d.id} className="hover:bg-slate-50 dark:hover:bg-slate-900 transition-all">
+                     <td className="p-6">
+                        <p className="font-black bn-font">{d.donorName}</p>
+                        <p className="text-[9px] opacity-40">{d.phone} • {d.transactionId}</p>
+                     </td>
+                     <td className="p-6 font-bold uppercase text-[10px]">{d.paymentMethod}</td>
+                     <td className="p-6 font-black text-emerald-600">৳{d.amount}</td>
+                     <td className="p-6">
+                        <span className={`text-[9px] font-black uppercase px-3 py-1.5 rounded-full ${d.status === 'pending' ? 'bg-amber-100 text-amber-700' : d.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>{d.status}</span>
+                     </td>
+                     <td className="p-6 text-right">
+                        <div className="flex justify-end gap-2">
+                           {d.status === 'pending' && (
+                             <>
+                               <button onClick={async () => await updateDoc(doc(db, 'donations', d.id), {status: 'approved'})} className="p-2.5 bg-emerald-500 text-white rounded-xl"><Check size={16}/></button>
+                               <button onClick={async () => await updateDoc(doc(db, 'donations', d.id), {status: 'rejected'})} className="p-2.5 bg-rose-500 text-white rounded-xl"><X size={16}/></button>
+                             </>
+                           )}
+                           <button onClick={async () => { if(confirm('Delete?')) await deleteDoc(doc(db, 'donations', d.id)) }} className="p-2.5 bg-slate-100 rounded-xl text-rose-500"><Trash2 size={16}/></button>
+                        </div>
+                     </td>
+                  </tr>
+                ))}
+             </tbody>
+          </table>
+       </div>
+    </div>
+  );
+};
+
+const LetterheadManager = () => {
+  const { settings, leaders, updateSettings } = useApp();
+  const [content, setContent] = useState(settings.lhContentBn || '');
+  const [selectedLeader, setSelectedLeader] = useState<Leader | null>(leaders[0] || null);
+  const [letterLang, setLetterLang] = useState<'bn' | 'en'>('bn');
+
+  // Language based dynamic assets
+  const currentStamp = letterLang === 'bn' ? settings.lhStampBn : settings.lhStampEn;
+  const currentSign = letterLang === 'bn' ? settings.lhSignatureBn : settings.lhSignatureEn;
+
+  return (
+    <div className="space-y-10 animate-in fade-in">
+       <div className="flex flex-wrap justify-between items-center no-print gap-4">
+          <div className="flex items-center gap-3 bg-white dark:bg-slate-900 p-2 rounded-2xl shadow-sm border dark:border-slate-800">
+             <button onClick={() => setLetterLang('bn')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${letterLang === 'bn' ? 'bg-[#064e3b] text-white' : 'text-slate-400'}`}>বাংলা</button>
+             <button onClick={() => setLetterLang('en')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${letterLang === 'en' ? 'bg-[#064e3b] text-white' : 'text-slate-400'}`}>English</button>
+          </div>
+          <PremiumBtn onClick={() => window.print()} variant="primary" icon={Printer}>প্রিন্ট / PDF করুন</PremiumBtn>
+       </div>
+
+       <div className="grid grid-cols-1 lg:grid-cols-12 gap-12">
+          <div className="lg:col-span-4 space-y-8 no-print">
+             <div className="premium-card p-8 space-y-6">
+                <div className="space-y-2">
+                   <label className="text-[10px] font-black uppercase opacity-40 ml-2">স্বাক্ষরকারী নির্বাচন</label>
+                   <select className="w-full p-4 rounded-xl border font-bold" value={selectedLeader?.id} onChange={e => setSelectedLeader(leaders.find(l => l.id === e.target.value) || null)}>
+                      {leaders.map(l => <option key={l.id} value={l.id}>{letterLang === 'bn' ? l.nameBn : l.nameEn}</option>)}
+                   </select>
+                </div>
+                <div className="space-y-2">
+                   <label className="text-[10px] font-black uppercase opacity-40 ml-2">পত্রের মূল কথা</label>
+                   <textarea className="w-full p-4 rounded-xl border bn-font" rows={12} value={content} onChange={e => setContent(e.target.value)}/>
+                </div>
+                <PremiumBtn onClick={() => updateSettings({ lhContentBn: content })} className="w-full" variant="amber" icon={Save}>সেভ ডিফল্ট</PremiumBtn>
+             </div>
+          </div>
+
+          <div className="lg:col-span-8 flex justify-center">
+             <div className="w-[210mm] min-h-[297mm] bg-white text-black p-[20mm] shadow-2xl relative flex flex-col letterhead-print-area">
+                <header className="flex items-center gap-8 border-b-4 border-[#064e3b] pb-8 mb-10">
+                   <MasterLogo size="lg" border={false} />
+                   <div className="flex-grow">
+                      <h1 className="text-4xl font-black bn-font text-[#064e3b] leading-tight">{letterLang === 'bn' ? settings.nameBn : settings.nameEn}</h1>
+                      <p className="text-sm font-black uppercase tracking-[0.2em] opacity-80">{letterLang === 'bn' ? settings.sloganBn : settings.sloganEn}</p>
+                      <p className="text-xs font-bold mt-1 bn-font opacity-60">{letterLang === 'bn' ? settings.addressBn : settings.addressEn}</p>
+                   </div>
+                </header>
+
+                <div className="absolute inset-0 flex items-center justify-center opacity-[0.05] pointer-events-none select-none">
+                   <img src={settings.logoUrl} className="w-[120mm] h-[120mm] object-contain grayscale" alt="Watermark" />
+                </div>
+
+                <div className="flex-grow z-10 space-y-6">
+                   <div className="flex justify-between items-center mb-12">
+                      <span className="text-sm font-bold opacity-60">স্মারক নং: ........................</span>
+                      <span className="text-sm font-bold opacity-60">তারিখ: {new Date().toLocaleDateString(letterLang === 'bn' ? 'bn-BD' : 'en-US')}</span>
+                   </div>
+                   <div className={`text-lg leading-[2] whitespace-pre-wrap ${letterLang === 'bn' ? 'bn-font' : ''}`}>{content}</div>
+                </div>
+
+                <footer className="mt-20 flex justify-end z-10">
+                   <div className="text-center space-y-2 flex flex-col items-center">
+                      <div className="relative">
+                         {currentSign && <img src={currentSign} className="absolute -top-16 left-1/2 -translate-x-1/2 h-20 object-contain" alt="Signature" />}
+                         {currentStamp && <img src={currentStamp} className="absolute -top-12 -left-16 w-32 h-32 object-contain opacity-70" alt="Stamp" />}
+                         <div className="w-56 border-t-2 border-slate-900 pt-3">
+                            <p className="font-black text-lg">{letterLang === 'bn' ? selectedLeader?.nameBn : selectedLeader?.nameEn}</p>
+                            <p className="text-xs font-bold uppercase opacity-60">{letterLang === 'bn' ? selectedLeader?.designationBn : selectedLeader?.designationEn}</p>
+                         </div>
+                      </div>
+                   </div>
+                </footer>
+             </div>
+          </div>
+       </div>
+    </div>
+  );
+};
+
+// --- Main Admin Dashboard ---
+const AdminDashboard = () => {
+  const { settings, updateSettings, isDataLoaded, currentUser, logout } = useApp();
+  const [activeTab, setActiveTab] = useState('branding');
+  const [savingText, setSavingText] = useState(false);
+  
+  // Local form state for textual branding to avoid excessive firestore writes
+  const [brandingForm, setBrandingForm] = useState({
+    nameBn: settings.nameBn,
+    nameEn: settings.nameEn,
+    sloganBn: settings.sloganBn,
+    sloganEn: settings.sloganEn,
+    phone: settings.phone,
+    email: settings.email,
+    addressBn: settings.addressBn,
+    addressEn: settings.addressEn,
+    estBn: settings.estBn,
+    estEn: settings.estEn,
+  });
+
+  // Sync local form if settings change from another source
+  useEffect(() => {
+    setBrandingForm({
+      nameBn: settings.nameBn,
+      nameEn: settings.nameEn,
+      sloganBn: settings.sloganBn,
+      sloganEn: settings.sloganEn,
+      phone: settings.phone,
+      email: settings.email,
+      addressBn: settings.addressBn,
+      addressEn: settings.addressEn,
+      estBn: settings.estBn,
+      estEn: settings.estEn,
+    });
+  }, [settings]);
+
+  if (!isDataLoaded) return <div className="min-h-screen flex flex-col items-center justify-center bg-[#064e3b] text-white font-black"><Loader2 className="animate-spin mb-4" /> AUTHORIZING...</div>;
+  if (!currentUser) return <Navigate to="/login" replace />;
+
+  const handleSaveTextBranding = async () => {
+    setSavingText(true);
+    await updateSettings(brandingForm);
+    setSavingText(false);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col pb-32">
+       <header className="h-20 bg-[#064e3b] text-white flex items-center justify-between px-10 sticky top-0 z-[1100] shadow-2xl no-print">
+          <Link to="/" className="text-lg font-black bn-font flex items-center gap-3"><ShieldCheck className="text-emerald-400"/> Admin Center</Link>
+          <div className="flex items-center gap-4">
+             <span className="text-[10px] font-black uppercase tracking-widest opacity-60 hidden md:block">{currentUser.name}</span>
+             <button onClick={logout} className="p-2.5 bg-rose-500 rounded-xl shadow-lg hover:bg-rose-600 active:scale-95 transition-all"><LogOut size={20}/></button>
+          </div>
+       </header>
+       <main className="max-w-7xl mx-auto w-full p-6 md:p-10 space-y-10">
+          <div className="flex gap-3 overflow-x-auto pb-4 scrollbar-hide no-print">
+             {[
+               {id: 'branding', label: 'ব্র্যান্ডিং', icon: Globe},
+               {id: 'leaders', label: 'নেতৃত্ব', icon: Users},
+               {id: 'events', label: 'ইভেন্ট', icon: Calendar},
+               {id: 'donations', label: 'ডোনেশন', icon: Heart},
+               {id: 'letterhead', label: 'লেটারহেড', icon: FileText},
+             ].map(tab => (
+               <button key={tab.id} onClick={() => setActiveTab(tab.id)} className={`flex items-center gap-3 px-8 py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all shrink-0 ${activeTab === tab.id ? 'bg-amber-500 text-white shadow-xl -translate-y-1' : 'bg-white dark:bg-slate-900 text-slate-400 border dark:border-slate-800'}`}><tab.icon size={16}/> {tab.label}</button>
+             ))}
+          </div>
+
+          <div className="no-print">
+             {activeTab === 'branding' && (
+               <div className="space-y-12 animate-in slide-in-from-bottom-4 duration-500">
+                  {/* Images Section: Saved immediately to Firestore */}
+                  <div className="premium-card p-10 space-y-10 shadow-2xl border dark:border-slate-800">
+                     <div className="flex justify-between items-center">
+                        <h3 className="text-xl font-black bn-font flex items-center gap-3"><ImageIcon className="text-emerald-500" size={20}/> ভিজ্যুয়াল ব্র্যান্ডিং (Identity Assets)</h3>
+                        <div className="flex items-center gap-4">
+                           {settings.flagUrl && <div className="flex items-center gap-2 px-3 py-1 bg-emerald-50 rounded-full border border-emerald-100"><Flag size={14} className="text-emerald-600"/><span className="text-[9px] font-black text-emerald-700 uppercase">Flag Active</span></div>}
+                        </div>
+                     </div>
+                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-12">
+                        <ImageUploaderWidget label="সংগঠনের লোগো (Logo)" current={settings.logoUrl} onUpload={(b: string) => updateSettings({ logoUrl: b })} />
+                        <ImageUploaderWidget label="সংগঠনের পতাকা (Flag)" current={settings.flagUrl} onUpload={(b: string) => updateSettings({ flagUrl: b })} />
+                        <ImageUploaderWidget label="হোম ব্যানার (Hero Image)" current={settings.homeHeaderUrl} onUpload={(b: string) => updateSettings({ homeHeaderUrl: b })} />
+                     </div>
+                  </div>
+
+                  {/* Text Section: Saved on button click to optimize DB writes */}
+                  <div className="premium-card p-10 space-y-10 shadow-2xl border dark:border-slate-800">
+                     <div className="flex justify-between items-center">
+                        <h3 className="text-xl font-black bn-font flex items-center gap-3"><FileText className="text-emerald-500" size={20}/> সাধারণ তথ্য (Branding Info)</h3>
+                        <PremiumBtn onClick={handleSaveTextBranding} variant="success" icon={savingText ? Loader2 : Save} disabled={savingText}>
+                           {savingText ? 'সেভ হচ্ছে...' : 'সব তথ্য সেভ করুন'}
+                        </PremiumBtn>
+                     </div>
+                     <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                        <div className="space-y-6">
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">সংগঠনের নাম (বাংলা)</label>
+                              <input className="w-full p-4 rounded-xl border-2 font-black bn-font focus:border-amber-500 outline-none transition-all" value={brandingForm.nameBn} onChange={e => setBrandingForm({...brandingForm, nameBn: e.target.value})}/>
+                           </div>
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">স্লোগান (বাংলা)</label>
+                              <input className="w-full p-4 rounded-xl border-2 font-bold bn-font focus:border-amber-500 outline-none transition-all" value={brandingForm.sloganBn} onChange={e => setBrandingForm({...brandingForm, sloganBn: e.target.value})}/>
+                           </div>
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">স্থাপিত (বাংলা)</label>
+                              <input className="w-full p-4 rounded-xl border-2 font-bold bn-font focus:border-amber-500 outline-none transition-all" value={brandingForm.estBn} onChange={e => setBrandingForm({...brandingForm, estBn: e.target.value})}/>
+                           </div>
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">ঠিকানা (বাংলা)</label>
+                              <textarea className="w-full p-4 rounded-xl border-2 font-bold bn-font focus:border-amber-500 outline-none transition-all" rows={2} value={brandingForm.addressBn} onChange={e => setBrandingForm({...brandingForm, addressBn: e.target.value})}/>
+                           </div>
+                        </div>
+                        <div className="space-y-6">
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">সংগঠনের নাম (EN)</label>
+                              <input className="w-full p-4 rounded-xl border-2 font-bold focus:border-amber-500 outline-none transition-all" value={brandingForm.nameEn} onChange={e => setBrandingForm({...brandingForm, nameEn: e.target.value})}/>
+                           </div>
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">স্লোগান (EN)</label>
+                              <input className="w-full p-4 rounded-xl border-2 font-bold focus:border-amber-500 outline-none transition-all" value={brandingForm.sloganEn} onChange={e => setBrandingForm({...brandingForm, sloganEn: e.target.value})}/>
+                           </div>
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">Established (EN)</label>
+                              <input className="w-full p-4 rounded-xl border-2 font-bold focus:border-amber-500 outline-none transition-all" value={brandingForm.estEn} onChange={e => setBrandingForm({...brandingForm, estEn: e.target.value})}/>
+                           </div>
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">ঠিকানা (EN)</label>
+                              <textarea className="w-full p-4 rounded-xl border-2 font-bold focus:border-amber-500 outline-none transition-all" rows={2} value={brandingForm.addressEn} onChange={e => setBrandingForm({...brandingForm, addressEn: e.target.value})}/>
+                           </div>
+                        </div>
+                        <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-8 pt-4 border-t">
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">ফোন নম্বর (Contact Phone)</label>
+                              <input className="w-full p-4 rounded-xl border-2 font-black focus:border-amber-500 outline-none transition-all" value={brandingForm.phone} onChange={e => setBrandingForm({...brandingForm, phone: e.target.value})}/>
+                           </div>
+                           <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase opacity-40 ml-2">ইমেইল (Contact Email)</label>
+                              <input className="w-full p-4 rounded-xl border-2 font-black focus:border-amber-500 outline-none transition-all" value={brandingForm.email} onChange={e => setBrandingForm({...brandingForm, email: e.target.value})}/>
+                           </div>
+                        </div>
+                     </div>
+                  </div>
+
+                  {/* Letterhead Assets: Saved immediately */}
+                  <div className="premium-card p-10 space-y-10 shadow-2xl border dark:border-slate-800">
+                     <h3 className="text-xl font-black bn-font flex items-center gap-3"><FileText className="text-emerald-500" size={20}/> ডিজিটাল লেটারহেড অ্যাসেটস (Stamps & Sign)</h3>
+                     <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+                        <ImageUploaderWidget label="স্ট্যাম্প (বাংলা)" current={settings.lhStampBn} onUpload={(b: string) => updateSettings({ lhStampBn: b })} />
+                        <ImageUploaderWidget label="স্ট্যাম্প (EN)" current={settings.lhStampEn} onUpload={(b: string) => updateSettings({ lhStampEn: b })} />
+                        <ImageUploaderWidget label="স্বাক্ষর (বাংলা)" current={settings.lhSignatureBn} onUpload={(b: string) => updateSettings({ lhSignatureBn: b })} />
+                        <ImageUploaderWidget label="স্বাক্ষর (EN)" current={settings.lhSignatureEn} onUpload={(b: string) => updateSettings({ lhSignatureEn: b })} />
+                     </div>
+                  </div>
+               </div>
+             )}
+             {activeTab === 'leaders' && <LeaderManagement />}
+             {activeTab === 'events' && <EventManagement />}
+             {activeTab === 'donations' && <DonationManagement />}
+          </div>
+
+          {activeTab === 'letterhead' && <LetterheadManager />}
+       </main>
+    </div>
+  );
+};
+
+const AuthPage = () => {
+  const { setCurrentUser, notify } = useApp();
+  const navigate = useNavigate();
+  const [pass, setPass] = useState('');
+  const [loading, setLoading] = useState(false);
+  
+  const handleLogin = (e: any) => {
+    e.preventDefault();
+    setLoading(true);
+    setTimeout(() => {
+      if (pass === 'admin123' || pass === '123456') {
+        const user: AuthUser = { id: 'admin-1', email: 'admin@azadi.org', name: 'Authority Manager', role: 'ADMIN', createdAt: new Date().toISOString() };
+        setCurrentUser(user);
+        localStorage.setItem('az_user', JSON.stringify(user));
+        notify('success', 'অ্যাক্সেস অনুমোদিত।');
+        navigate('/admin');
+      } else { notify('error', 'ভুল পাসওয়ার্ড।'); }
+      setLoading(false);
+    }, 1000);
+  };
+
+  return (
+    <div className="pt-40 flex items-center justify-center p-6 bg-slate-100 dark:bg-slate-950 min-h-screen">
+      <div className="w-full max-w-md premium-card p-12 space-y-10 shadow-2xl border dark:border-slate-800 text-center">
+        <MasterLogo size="lg" className="mx-auto" />
+        <div className="space-y-2">
+           <h2 className="text-3xl font-black bn-font">অ্যাডমিন লগইন</h2>
+           <p className="text-[10px] font-black uppercase tracking-widest opacity-40">Secure Access for Management Only</p>
+        </div>
+        <form onSubmit={handleLogin} className="space-y-6">
+          <input type="password" required className="w-full p-5 rounded-2xl border-2 font-bold text-center text-3xl outline-none focus:border-[#064e3b] tracking-[0.5em]" placeholder="••••••" value={pass} onChange={e => setPass(e.target.value)} />
+          <PremiumBtn type="submit" variant="primary" className="w-full h-16" icon={loading ? Loader2 : ShieldCheck}>
+             {loading ? 'প্রমাণীকরণ হচ্ছে...' : 'প্রবেশ করুন'}
+          </PremiumBtn>
+        </form>
+      </div>
     </div>
   );
 };
@@ -904,25 +985,31 @@ const AdminDashboard = () => {
 const AppRouter = () => {
   return (
     <Routes>
-      <Route element={<PublicLayout />}>
+      <Route element={
+        <div className="min-h-screen flex flex-col w-full bg-white dark:bg-slate-950 overflow-x-hidden">
+           <Navbar />
+           <main className="flex-grow"><Outlet /></main>
+           <footer className="bg-[#064e3b] text-white pt-24 pb-12 px-6 border-t border-white/5 no-print">
+              <div className="max-w-7xl mx-auto flex flex-col items-center gap-12">
+                 <MasterLogo size="lg" />
+                 <p className="text-[10px] font-black uppercase tracking-[0.5em] opacity-40 text-center">© {new Date().getFullYear()} AZADI SOCIAL WELFARE ORGANIZATION. SYLHET, BD.</p>
+              </div>
+           </footer>
+           <MobileNav />
+        </div>
+      }>
         <Route path="/" element={<HomePage />} />
         <Route path="/leaders" element={<LeadersPage />} />
-        <Route path="/events" element={<EventsPage />} />
-        <Route path="/about" element={<AboutPage />} />
         <Route path="/donate" element={<DonationPage />} />
-        <Route path="/impact" element={<ImpactDashboard />} />
+        <Route path="/events" element={<EventsPage />} />
+        <Route path="/impact" element={<ImpactPage />} />
         <Route path="/login" element={<AuthPage />} />
       </Route>
       <Route path="/admin" element={<AdminDashboard />} />
-      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
 };
 
 export default function App() {
-  return (
-    <AppProvider>
-       <HashRouter><AppRouter /></HashRouter>
-    </AppProvider>
-  );
+  return <AppProvider><HashRouter><AppRouter /></HashRouter></AppProvider>;
 }

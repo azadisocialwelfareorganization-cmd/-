@@ -3,12 +3,23 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 
-// Register Service Worker for PWA/APK compatibility
+// Register Service Worker only if origin matches to avoid security errors in sandbox environments
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(err => {
-      console.log('ServiceWorker registration failed: ', err);
-    });
+    try {
+      // Check if we are in a standard environment or a blocked sandbox
+      const isSandbox = window.location.hostname.includes('usercontent.goog') || 
+                        window.location.hostname.includes('ai.studio') ||
+                        window.location.origin === 'null';
+
+      if (!isSandbox) {
+        navigator.serviceWorker.register('sw.js').catch(() => {
+          // Silently fail to avoid console clutter in dev tools
+        });
+      }
+    } catch (e) {
+      // Ignore SW registration errors in restricted environments
+    }
   });
 }
 

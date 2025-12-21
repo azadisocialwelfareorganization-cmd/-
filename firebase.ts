@@ -1,9 +1,8 @@
 import { initializeApp } from "firebase/app";
 import { getAnalytics } from "firebase/analytics";
-import { getFirestore } from "firebase/firestore";
+import { getFirestore, enableMultiTabIndexedDbPersistence } from "firebase/firestore";
 
 // Production Firebase Configuration using environment variables
-// Note: Fallback to existing keys for local dev; Vercel should use VITE_ prefix.
 const firebaseConfig = {
   apiKey: (process.env as any).VITE_FIREBASE_API_KEY || "AIzaSyDPa1IDtwbPvnxBs7MxTuMPLsy1Ebo7CZY",
   authDomain: (process.env as any).VITE_FIREBASE_AUTH_DOMAIN || "azadisamajkollanshongoh-7b3f2.firebaseapp.com",
@@ -17,6 +16,20 @@ const firebaseConfig = {
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
+
+// Enable Offline Persistence
+if (typeof window !== 'undefined') {
+  enableMultiTabIndexedDbPersistence(db).catch((err) => {
+    if (err.code === 'failed-precondition') {
+      // Multiple tabs open, persistence can only be enabled in one tab at a time.
+      console.warn('Firestore persistence failed: Multiple tabs open.');
+    } else if (err.code === 'unimplemented') {
+      // The current browser does not support persistence features.
+      console.warn('Firestore persistence failed: Browser not supported.');
+    }
+  });
+}
+
 export const analytics = typeof window !== 'undefined' ? getAnalytics(app) : null;
 
 export default app;

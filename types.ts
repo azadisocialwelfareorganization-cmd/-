@@ -49,25 +49,17 @@ export interface Donation {
   anonymous: boolean;
   email?: string;
   proofUrl?: string;
+  createdAt?: any;
 }
 
-export interface Expenditure {
+// Added Pillar interface for AppSettings
+export interface Pillar {
   id: string;
-  purposeBn: string;
-  purposeEn: string;
-  amount: number;
-  date: string;
-  detailsBn: string;
-  detailsEn: string;
-}
-
-export interface AboutPillar {
-  id: string;
+  iconName: string;
   titleBn: string;
   titleEn: string;
   descBn: string;
   descEn: string;
-  iconName: 'Unity' | 'Education' | 'Peace' | 'Service' | 'Sports';
 }
 
 export interface AppSettings {
@@ -83,29 +75,34 @@ export interface AppSettings {
   estEn: string;
   logoUrl: string;
   flagUrl: string;
-  signatureUrl?: string;
-  showDonationStats: boolean;
-  showExpenditureStats: boolean;
+  // Letterhead Assets
+  lhStampBn: string;
+  lhStampEn: string;
+  lhSignatureBn: string;
+  lhSignatureEn: string;
+  lhContentBn: string;
+  lhContentEn: string;
   // Home Page Dynamic Content
   homeHeaderUrl: string;
   homeHeroTitleBn: string;
   homeHeroTitleEn: string;
   homeHeroSubBn: string;
   homeHeroSubEn: string;
-  // Donation Page Dynamic Content
+  // Donation Page Content
   donationCalligraphyUrl: string;
   donationHeroTitleBn: string;
   donationHeroTitleEn: string;
   donationHeroSubBn: string;
   donationHeroSubEn: string;
+  // Added properties used in constants.ts to resolve "does not exist in type" errors
+  showDonationStats: boolean;
+  showExpenditureStats: boolean;
+  savedLetterContent: string;
+  savedLetterLeaderId: string;
   donationPaymentTitleBn: string;
   donationPaymentTitleEn: string;
   donationPaymentSubBn: string;
   donationPaymentSubEn: string;
-  // Persistent Letterhead State
-  savedLetterContent?: string;
-  savedLetterLeaderId?: string;
-  // About Page CMS Properties
   aboutHeroTitleBn: string;
   aboutHeroTitleEn: string;
   aboutHeroTagBn: string;
@@ -116,7 +113,7 @@ export interface AppSettings {
   aboutIntroParaEn: string;
   aboutPillarsTitleBn: string;
   aboutPillarsTitleEn: string;
-  aboutPillars: AboutPillar[];
+  aboutPillars: Pillar[];
   aboutMissionTitleBn: string;
   aboutMissionTitleEn: string;
   aboutMissionDescBn: string;
@@ -140,23 +137,13 @@ export interface AppSettings {
   socialFb: string;
   socialYt: string;
   socialWa: string;
-  // Donation Visibility Settings
   showMonthlyStats: boolean;
   showYearlyStats: boolean;
   showTotalStats: boolean;
   showExpenseStats: boolean;
-  // New Letter Head Specific Properties
   lhShowWatermark: boolean;
   lhStampUrl: string;
   lhSignatureUrl: string;
-  lhSignatureType: 'upload' | 'draw';
+  lhSignatureType: string;
   lhUseAutoStamp: boolean;
-  lhContentBn: string;
-  lhContentEn: string;
-}
-
-export interface ApiResponse<T> {
-  data?: T;
-  error?: string;
-  loading: boolean;
 }
