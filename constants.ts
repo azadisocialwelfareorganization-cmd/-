@@ -9,9 +9,9 @@ export const INITIAL_SETTINGS: AppSettings = {
   addressEn: 'Ward No. 17, Road No. 1, Mirboxtula, Sylhet',
   phone: '+880 1711-975488',
   email: 'azadisocialwelfareorganization@gmail.com',
-  estBn: '১০ জুন ১৯৮৮',
-  estEn: '10 June 1988',
-  logoUrl: 'https://picsum.photos/seed/azadi-logo/200/200',
+  estBn: 'স্থাপিতঃ ১০ জুন ১৯৮৮ ইং',
+  estEn: 'Established: 10 June 1988',
+  logoUrl: 'https://images.unsplash.com/photo-1590076202481-acdf52445e69?q=80&w=400&auto=format&fit=crop', // Professional Lotus Placeholder
   flagUrl: 'https://picsum.photos/seed/azadi-flag/200/120',
   showDonationStats: true,
   showExpenditureStats: true,

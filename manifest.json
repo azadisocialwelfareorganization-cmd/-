@@ -1,20 +1,34 @@
+
 {
   "short_name": "Azadi",
   "name": "Azadi Social Welfare Organization",
+  "description": "Professional welfare management and digital letterhead system.",
   "icons": [
     {
-      "src": "https://picsum.photos/seed/azadi-logo/192/192",
+      "src": "https://images.unsplash.com/photo-1590076202481-acdf52445e69?q=80&w=192&h=192&auto=format&fit=crop",
       "type": "image/png",
-      "sizes": "192x192"
+      "sizes": "192x192",
+      "purpose": "any maskable"
     },
     {
-      "src": "https://picsum.photos/seed/azadi-logo/512/512",
+      "src": "https://images.unsplash.com/photo-1590076202481-acdf52445e69?q=80&w=512&h=512&auto=format&fit=crop",
       "type": "image/png",
-      "sizes": "512x512"
+      "sizes": "512x512",
+      "purpose": "any maskable"
     }
   ],
-  "start_url": ".",
+  "start_url": "/index.html",
   "display": "standalone",
+  "orientation": "portrait",
   "theme_color": "#064e3b",
-  "background_color": "#ffffff"
+  "background_color": "#ffffff",
+  "categories": ["social", "productivity", "utilities"],
+  "screenshots": [
+    {
+      "src": "https://images.unsplash.com/photo-1542332213-31f87348057f?q=80&w=1280&h=720&auto=format&fit=crop",
+      "sizes": "1280x720",
+      "type": "image/jpeg",
+      "form_factor": "wide"
+    }
+  ]
 }
