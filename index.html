@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#064e3b">
+    <link rel="manifest" href="manifest.json">
+    <title>আজাদী সমাজ কল্যাণ সংঘ | Azadi Social Welfare Organization</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@300;400;500;600;700;800&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --primary: #064e3b;
+            --primary-glow: rgba(6, 78, 59, 0.15);
+            --primary-light: #10b981;
+            --secondary: #b8860b;
+            --accent: #f59e0b;
+            
+            /* Typography Scaling */
+            --font-bn: 'Noto Sans Bengali', sans-serif;
+            --font-en: 'Poppins', sans-serif;
+            
+            /* Layout constants */
+            --nav-height: 5rem;
+            --bottom-nav-height: 4.75rem;
+            --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        * {
+            -webkit-tap-highlight-color: transparent;
+            outline-color: var(--primary-light);
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: var(--font-en);
+            background-color: #ffffff;
+            color: #0f172a;
+            transition: background-color 0.4s var(--ease-in-out), color 0.4s var(--ease-in-out);
+            scroll-behavior: smooth;
+            text-rendering: optimizeLegibility;
+            -webkit-font-smoothing: antialiased;
+            overflow-x: hidden;
+            width: 100%;
+        }
+
+        body.dark {
+            background-color: #020617 !important;
+            color: #f1f5f9 !important;
+        }
+
+        .bn-font { font-family: var(--font-bn), sans-serif; }
+
+        /* Modern Glassmorphism Headers */
+        .glass-header {
+            backdrop-filter: blur(16px) saturate(180%);
+            -webkit-backdrop-filter: blur(16px) saturate(180%);
+            background: rgba(255, 255, 255, 0.85);
+            border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+        }
+        .dark .glass-header {
+            background: rgba(2, 6, 23, 0.85);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        /* Footer Aesthetics */
+        .premium-footer {
+            background: #064e3b;
+            color: #f1f5f9;
+            padding-bottom: calc(env(safe-area-inset-bottom) + 2rem);
+        }
+        .dark .premium-footer {
+            background: #0a0f1d;
+            border-top: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        /* Card System */
+        .premium-card {
+            background: #ffffff;
+            border-radius: 1.75rem;
+            border: 1px solid rgba(0, 0, 0, 0.06);
+            transition: all 0.5s var(--ease-in-out);
+            box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.03);
+            will-change: transform, box-shadow;
+        }
+        .dark .premium-card {
+            background: #0f172a;
+            border-color: rgba(255, 255, 255, 0.08);
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3);
+        }
+        .premium-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 30px 60px -15px rgba(0, 0, 0, 0.08);
+            border-color: var(--primary-light);
+        }
+        .dark .premium-card:hover {
+            box-shadow: 0 30px 60px -15px rgba(0, 0, 0, 0.6);
+            border-color: var(--primary-light);
+        }
+
+        /* Mobile Bottom Nav System */
+        .mobile-nav-container {
+            backdrop-filter: blur(24px) saturate(200%);
+            -webkit-backdrop-filter: blur(24px) saturate(200%);
+            background: rgba(255, 255, 255, 0.92);
+            border-top: 1px solid rgba(0, 0, 0, 0.1);
+            box-shadow: 0 -8px 40px rgba(0,0,0,0.06);
+            padding-bottom: env(safe-area-inset-bottom);
+        }
+        .dark .mobile-nav-container {
+            background: rgba(15, 23, 42, 0.92);
+            border-top-color: rgba(255, 255, 255, 0.1);
+            box-shadow: 0 -8px 40px rgba(0,0,0,0.4);
+        }
+
+        /* Animations */
+        @keyframes revealUp {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .reveal-element { animation: revealUp 0.8s var(--ease-in-out) forwards; }
+
+        /* Typography Hierarchy */
+        h1, h2, h3, h4 { 
+            letter-spacing: -0.025em; 
+            font-weight: 800;
+        }
+        .dark h1, .dark h2, .dark h3 { color: #f8fafc; }
+        .dark p { color: #cbd5e1; }
+        .dark .text-muted { color: #94a3b8; }
+
+        /* Custom scrollbar */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #064e3b; border-radius: 10px; }
+        .dark ::-webkit-scrollbar-thumb { background: #1e293b; }
+
+        /* Utility for Hero images */
+        .hero-overlay {
+            background: linear-gradient(to right, rgba(6, 78, 59, 0.98), rgba(6, 78, 59, 0.7), transparent);
+        }
+
+        @media (max-width: 1023px) {
+            .hero-overlay {
+                background: linear-gradient(to top, rgba(6, 78, 59, 1) 20%, rgba(6, 78, 59, 0.6) 100%);
+            }
+        }
+
+        /* DESKTOP-ONLY FIXES */
+        @media (min-width: 1024px) {
+            main > .reveal-element > section:first-child.min-h-screen {
+                padding-top: var(--nav-height) !important;
+                display: flex;
+                flex-direction: column;
+                justify-content: center;
+            }
+
+            .group .flex-shrink-0.w-12.h-12.md\:w-14.md\:h-14.aspect-square {
+                width: 3.5rem !important;
+                height: 3.5rem !important;
+                min-width: 3.5rem !important;
+                min-height: 3.5rem !important;
+                flex-basis: 3.5rem !important;
+                border-radius: 9999px !important;
+            }
+
+            .group .flex-shrink-0.w-12.h-12.md\:w-14.md\:h-14.aspect-square img {
+                border-radius: 9999px !important;
+            }
+        }
+
+        /* IMAGE PERFORMANCE */
+        img {
+            content-visibility: auto;
+            max-width: 100%;
+            height: auto;
+        }
+    </style>
+    <script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@19.0.0",
+    "react-dom": "https://esm.sh/react-dom@19.0.0",
+    "react-dom/client": "https://esm.sh/react-dom@19.0.0/client",
+    "react-router-dom": "https://esm.sh/react-router-dom@7.1.5?deps=react@19.0.0,react-dom@19.0.0",
+    "lucide-react": "https://esm.sh/lucide-react@0.474.0?deps=react@19.0.0",
+    "react/": "https://esm.sh/react@^19.2.3/",
+    "react-dom/": "https://esm.sh/react-dom@^19.2.3/",
+    "firebase/": "https://esm.sh/firebase@^12.7.0/"
+  }
+}
+</script>
+</head>
+<body class="light antialiased">
+    <div id="root"></div>
+    <script type="module" src="index.tsx"></script>
+</body>
+</html>

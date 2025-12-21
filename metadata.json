@@ -1,0 +1,7 @@
+{
+  "name": "Azadi Social Welfare Organization",
+  "description": "A professional PWA for Azadi Social Welfare Organization with digital letterhead generation, donation management, and leadership profiles.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
